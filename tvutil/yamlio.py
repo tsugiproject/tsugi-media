@@ -213,6 +213,7 @@ def _order_document(doc: Doc) -> Doc:
 _ENTRY_FIRST = (
     "logical_key",
     "title",
+    "title_ai",
     "tags",
     "size",
     "sha256",
@@ -229,11 +230,12 @@ def _order_entry(entry: Any) -> Any:
         if key in entry:
             ordered[key] = entry[key]
     for key, value in entry.items():
-        if key in ordered or key == "description":
+        if key in ordered or key in ("description_ai", "description"):
             continue
         ordered[key] = value
-    if "description" in entry:
-        ordered["description"] = entry["description"]
+    for key in ("description_ai", "description"):
+        if key in entry:
+            ordered[key] = entry[key]
     return ordered
 
 

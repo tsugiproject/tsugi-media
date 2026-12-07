@@ -54,6 +54,10 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv captions --apply` | Transcribe those with whisper-cli. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |
 | `tv captions --apply --force` | Replace captions that already exist. |
+| `tv describe` | List videos whose caption transcript can draft a title and description. |
+| `tv describe --apply` | Run `llama-cli`. Fill a blank title and description, or store a draft in `title_ai` and `description_ai`. |
+| `tv describe --apply --only 2026-11-16-Week12.m4v` | One file. |
+| `tv describe --apply --force` | Replace `title_ai` and `description_ai` when they are already set. |
 
 `init` builds `logical_key` the same way Tsugi Video does when the key is blank: drop the suffix, turn every other non-letter and non-number into `_`. `lesson-01/hello.mp4` becomes `lesson_01_hello`. Change the key in `media.yaml` when you want a shorter public id such as `DJF26_12`.
 
@@ -62,6 +66,45 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 Finished WebVTT goes to `captions/` with the same folders and file name as the video. Tsugi Video reads that file and does not transcribe again. `.srt` and `.txt` are written next to it.
 
 Vocabulary is one term per line. Replacement rules are `incorrect => correct`. Tabs are an error. The files live in `whisper/` (or next to `media.yaml`) and their names contain `whisper-vocabulary` or `whisper-replacements`. `course_hint` is first in the Whisper prompt. Terms that would overflow the prompt are dropped from the end.
+
+## Titles and descriptions
+
+`tv describe --apply` reads `captions/<same-path>.txt` and runs `llama-cli` from llama.cpp on a GGUF file. The model is asked for JSON with a short title and a one-paragraph description. The title keeps the duration already stored on the entry, as in `Owned rows (7:54)`.
+
+When `title` and `description` are both empty, those two fields are filled. When either one already has text, both are left alone and the draft is written to `title_ai` and `description_ai`. Tags stay as they are. A later run skips an entry that already has both AI fields unless you pass `--force`.
+
+```bash
+brew install llama.cpp
+llama-cli -hf ggml-org/Qwen3-4B-GGUF:Q4_K_M
+```
+
+That download is stored in the Hugging Face cache at `~/.cache/huggingface`, which `llama-cli -hf` reuses. It is not copied into `~/models`. Link it there so `tv describe` can see a normal file:
+
+```bash
+ln -sfn ~/.cache/huggingface/hub/models--ggml-org--Qwen3-4B-GGUF/snapshots/*/Qwen3-4B-Q4_K_M.gguf \
+  ~/models/Qwen3-4B-Q4_K_M.gguf
+export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"
+```
+
+The Fall 2026 `media.env` sets `LLAMA_MODEL` to that link. A single `.gguf` in `~/models` is used when the variable is unset.
+
+The same call by hand, with the transcript in the prompt:
+
+```bash
+llama-cli \
+    -m model.gguf \
+    --single-turn \
+    -c 8192 \
+    -n 512 \
+    -p "Generate a short title and a one-paragraph
+    description of this educational video.
+    Return JSON only.
+
+    Transcript:
+    $(cat transcript.txt)"
+```
+
+`tv describe` uses those flags. It passes the prompt with `-f` instead of `-p`, and adds `--no-display-prompt`, `--simple-io`, and `--reasoning off`. Qwen3 otherwise spends the `-n` token budget thinking, the JSON is cut off, and the chat UI never comes back to the tool. `LLAMA` overrides the `llama-cli` binary. `LLAMA_CTX` and `LLAMA_PREDICT` override `-c` and `-n`. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset.
 
 ## This folder
 

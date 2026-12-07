@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from tvutil.captions import plan, transcribe
+from tvutil.describe import describe, plan as describe_plan
 from tvutil.catalog import add_missing, apply_meta, check_folder, open_folder, problems, save, videos_in
 from tvutil.yamlio import YamlError
 
@@ -41,6 +42,13 @@ def main(argv: list[str] | None = None) -> int:
     captions.add_argument("--apply", action="store_true", help="Run Whisper. The default lists what it would do.")
     captions.add_argument("--force", action="store_true", help="Replace a captions file that already exists.")
     captions.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
+    draft = sub.add_parser("describe", help="Draft a title and description from the caption transcript")
+    _folder_arg(draft)
+    draft.add_argument("--apply", action="store_true", help="Run llama-cli and write media.yaml. The default only lists transcripts.")
+    draft.add_argument("--force", action="store_true", help="Replace title_ai and description_ai when they are already set.")
+    draft.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+    draft.add_argument("--model", default=None, help="GGUF model file (default: $LLAMA_MODEL, or the only .gguf in ~/models).")
 
     sub.add_parser("help", help="Show this help")
 
@@ -78,6 +86,30 @@ def main(argv: list[str] | None = None) -> int:
             print("\nDry run. Pass --apply to transcribe.")
             return 0
         failures = transcribe(folder, only=args.only, force=args.force)
+        return 1 if failures else 0
+    if args.cmd == "describe":
+        if not folder.exists:
+            print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
+            return 1
+        rows = describe_plan(folder, only=args.only, force=args.force)
+        if not args.apply:
+            if not rows:
+                print("No videos.")
+                return 0
+            for rel, state in rows:
+                print(f"{state}  {rel}")
+            print("\nDry run. Pass --apply to draft titles and descriptions.")
+            return 0
+        failures, wrote = describe(
+            folder,
+            only=args.only,
+            force=args.force,
+            model=args.model,
+            timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
+        )
+        if wrote:
+            save(folder)
+            print(f"Wrote {folder.yaml_path}")
         return 1 if failures else 0
     parser.error(f"unknown command {args.cmd}")
     return 2

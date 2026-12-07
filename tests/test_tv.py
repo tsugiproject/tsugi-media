@@ -16,6 +16,7 @@ from tvutil.catalog import (
     check_folder,
     save,
 )
+from tvutil.describe import assign_draft, llama_argv, parse_draft, plan as describe_plan
 from tvutil.yamlio import dumps, loads
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,6 +120,86 @@ class FolderTests(unittest.TestCase):
             self.assertIn("00:00:01.000 --> 00:00:02.000", cleaned)
             self.assertIn("Learn django", cleaned)
             self.assertNotIn("nope", cleaned)
+
+
+class DescribeTests(unittest.TestCase):
+    def test_llama_argv_is_one_shot(self) -> None:
+        command = llama_argv("llama-cli", Path("/models/q.gguf"), Path("/tmp/prompt.txt"))
+        self.assertEqual(command[0], "llama-cli")
+        self.assertIn("--single-turn", command)
+        self.assertIn("--simple-io", command)
+        self.assertEqual(command[command.index("--reasoning") + 1], "off")
+        self.assertIn("--no-display-prompt", command)
+        self.assertEqual(command[command.index("-c") + 1], "8192")
+        self.assertEqual(command[command.index("-n") + 1], "512")
+        self.assertEqual(command[command.index("-m") + 1], "/models/q.gguf")
+        self.assertEqual(command[command.index("-f") + 1], "/tmp/prompt.txt")
+
+    def test_parse_json_draft(self) -> None:
+        raw = """Here you go:
+```json
+{"title": "Owned rows", "description": "The class walks through rows a user owns."}
+```
+"""
+        title, description = parse_draft(raw)
+        self.assertEqual(title, "Owned rows")
+        self.assertIn("rows a user owns", description)
+
+    def test_parse_draft_strips_think_block(self) -> None:
+        raw = """<think>scratch</think>
+TITLE
+Owned rows and crispy forms
+
+DESCRIPTION
+The lecture walks through rows a user owns.
+
+Menus and crispy forms come next.
+"""
+        title, description = parse_draft(raw)
+        self.assertEqual(title, "Owned rows and crispy forms")
+        self.assertIn("rows a user owns", description)
+        self.assertIn("crispy forms", description)
+
+    def test_assign_draft_fills_blank_catalog_fields(self) -> None:
+        entry = {"tags": "djf26", "duration": 474}
+        placed = assign_draft(entry, "Owned rows (12:00)", "First paragraph.\n\nSecond paragraph.")
+        self.assertEqual(placed, "title")
+        self.assertEqual(entry["title"], "Owned rows (7:54)")
+        self.assertTrue(entry["description"].endswith("\n"))
+        self.assertNotIn("title_ai", entry)
+
+    def test_assign_draft_keeps_an_existing_title(self) -> None:
+        entry = {"title": "old", "tags": "djf26, si357", "duration": 474, "description": "Kept.\n"}
+        placed = assign_draft(entry, "Owned rows (12:00)", "First paragraph.\n\nSecond paragraph.")
+        self.assertEqual(placed, "title_ai")
+        self.assertEqual(entry["title"], "old")
+        self.assertEqual(entry["description"], "Kept.\n")
+        self.assertEqual(entry["title_ai"], "Owned rows (7:54)")
+        self.assertEqual(entry["tags"], "djf26, si357")
+        self.assertIn("Second paragraph.", entry["description_ai"])
+        text = dumps([], {"entries": {"clip.m4v": entry}})
+        _preamble, doc = loads(text)
+        saved = doc["entries"]["clip.m4v"]
+        self.assertEqual(saved["title"], "old")
+        self.assertEqual(saved["title_ai"], "Owned rows (7:54)")
+        self.assertIn("Second paragraph.", saved["description_ai"])
+
+    def test_describe_plan_needs_a_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "media.yaml").write_text(
+                "entries:\n  clip.m4v:\n    title: Clip\n",
+                encoding="utf-8",
+            )
+            opened = open_folder(folder)
+            self.assertEqual(describe_plan(opened, only=[], force=False), [("clip.m4v", "missing captions/clip.txt")])
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.txt").write_text("hello\n", encoding="utf-8")
+            self.assertEqual(
+                describe_plan(opened, only=[], force=False),
+                [("clip.m4v", "draft from captions/clip.txt")],
+            )
 
 
 class CliTests(unittest.TestCase):
