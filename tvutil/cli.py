@@ -1,0 +1,142 @@
+"""Command line for one Tsugi Video folder."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from tvutil.captions import plan, transcribe
+from tvutil.catalog import add_missing, apply_meta, check_folder, open_folder, problems, save, videos_in
+from tvutil.yamlio import YamlError
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    parser = argparse.ArgumentParser(
+        prog="tv",
+        description="Keep one Tsugi Video folder (videos + media.yaml) in order.",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    check = sub.add_parser("check", help="Compare the folder with media.yaml")
+    _folder_arg(check)
+    check.add_argument("--hashes", action="store_true", help="Also recompute sha256. Slow on long lectures.")
+
+    init = sub.add_parser("init", help="Add media.yaml entries for videos the file does not name")
+    _folder_arg(init)
+    init.add_argument("--apply", action="store_true", help="Write media.yaml. The default is a dry run.")
+    init.add_argument("--hint", default=None, help="Set course_hint, passed to Whisper as prompt context.")
+
+    meta = sub.add_parser("meta", help="Refresh size, sha256, and duration from the files")
+    _folder_arg(meta)
+    meta.add_argument("--apply", action="store_true", help="Write media.yaml. The default is a dry run.")
+    meta.add_argument("--all", action="store_true", help="Re-hash every file, even when the size matches.")
+    meta.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
+    captions = sub.add_parser("captions", help="Transcribe into captions/ so Process skips Whisper")
+    _folder_arg(captions)
+    captions.add_argument("--apply", action="store_true", help="Run Whisper. The default lists what it would do.")
+    captions.add_argument("--force", action="store_true", help="Replace a captions file that already exists.")
+    captions.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
+    sub.add_parser("help", help="Show this help")
+
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        parser.print_help()
+        return 0
+
+    args = parser.parse_args(argv)
+    if args.cmd == "help":
+        parser.print_help()
+        return 0
+    try:
+        folder = open_folder(_collection(args.folder))
+    except YamlError as exc:
+        print(f"media.yaml: {exc}", file=sys.stderr)
+        return 1
+
+    if args.cmd == "check":
+        return _check(folder, hashes=args.hashes)
+    if args.cmd == "init":
+        return _write(folder, add_missing(folder, hint=args.hint), apply=args.apply)
+    if args.cmd == "meta":
+        if not folder.exists:
+            print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
+            return 1
+        return _write(folder, apply_meta(folder, only=args.only, everything=args.all), apply=args.apply)
+    if args.cmd == "captions":
+        rows = plan(folder, only=args.only, force=args.force)
+        if not args.apply:
+            if not rows:
+                print("No videos.")
+                return 0
+            for rel, state in rows:
+                print(f"{state}  {rel}")
+            print("\nDry run. Pass --apply to transcribe.")
+            return 0
+        failures = transcribe(folder, only=args.only, force=args.force)
+        return 1 if failures else 0
+    parser.error(f"unknown command {args.cmd}")
+    return 2
+
+
+def _folder_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "folder",
+        nargs="?",
+        default=None,
+        help="Folder that holds the videos and media.yaml (default: $MEDIA_ROOT, or the current directory)",
+    )
+
+
+def _collection(folder: str | None) -> Path:
+    """A path on the command line wins. Otherwise use the folder from media.env."""
+    if folder:
+        return Path(folder)
+    root = os.environ.get("MEDIA_ROOT", "").strip()
+    if root:
+        return Path(root)
+    return Path(".")
+
+
+def _check(folder, *, hashes: bool) -> int:
+    print(folder.path)
+    disk = len(videos_in(folder.path))
+    named = len(folder.entries)
+    label = "media.yaml" if folder.exists else "no media.yaml yet"
+    print(f"{label}: {named} entries, {disk} videos in the folder")
+    findings = check_folder(folder, hashes=hashes)
+    if not findings:
+        print("In step.")
+        return 0
+    for item in findings:
+        print(f"{item.kind:10} {item.rel}")
+        print(f"           {item.detail}")
+    bad = problems(findings)
+    if not bad:
+        print("Catalog matches the files. Captions are optional.")
+        return 0
+    print(f"{len(bad)} problem{'s' if len(bad) != 1 else ''}.")
+    return 1
+
+
+def _write(folder, notes: list[str], *, apply: bool) -> int:
+    for line in notes:
+        print(line)
+    changing = [line for line in notes if line.startswith(("add ", "meta ", "course_hint"))]
+    if not changing:
+        print("Nothing to change.")
+        return 0
+    if not apply:
+        print("Dry run. Pass --apply to write media.yaml.")
+        return 0
+    save(folder)
+    print(f"Wrote {folder.yaml_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
