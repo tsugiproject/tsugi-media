@@ -18,13 +18,19 @@ SX64-2026-Fall-Media/
 
 ## Setup
 
-Python 3.9+ from the standard library is enough for `check`, `init`, and `meta`. `ffprobe` (from ffmpeg) fills in duration. `captions` also needs `whisper-cli` and a ggml model, same as media-util:
+Python 3.9+ from the standard library is enough for `check`, `init`, and `meta`. `ffprobe` (from ffmpeg) fills in duration.
 
-```text
-$HOME/models/ggml-medium.bin
+`tv captions` needs `whisper-cli` from whisper.cpp, plus a ggml model:
+
+```bash
+brew install ffmpeg whisper-cpp
+mkdir -p "$HOME/models"
+curl -L -o "$HOME/models/ggml-medium.bin" \
+  "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin"
+whisper-cli --help
 ```
 
-Override with `WHISPER_MODEL` or `MODEL`. Override the binary with `WHISPER`.
+The default model path is `$HOME/models/ggml-medium.bin`. Override it with `WHISPER_MODEL` or `MODEL`. Override the binary with `WHISPER`.
 
 Each collection has a `media.env`. Source it from that folder (or a folder inside it). It puts `tv` on `PATH` and sets `MEDIA_ROOT` to the collection, so the commands use that folder:
 
@@ -68,6 +74,8 @@ Finished WebVTT goes to `captions/` with the same folders and file name as the v
 Vocabulary is one term per line. Replacement rules are `incorrect => correct`. Tabs are an error. The files live in `whisper/` (or next to `media.yaml`) and their names contain `whisper-vocabulary` or `whisper-replacements`. `course_hint` is first in the Whisper prompt. Terms that would overflow the prompt are dropped from the end.
 
 ## Titles and descriptions
+
+Keep a lecture to about **30 minutes or less** when you want `tv describe` to draft a title and description. The context window is 8,192 tokens and has to hold the transcript plus the reply. Around 35 minutes of talking, at the pace of these lectures, the JSON starts getting cut off. Whisper itself will still transcribe a longer recording.
 
 `tv describe --apply` reads `captions/<same-path>.txt` and runs `llama-cli` from llama.cpp on a GGUF file. The model is asked for JSON with a short title and a one-paragraph description. The title keeps the duration already stored on the entry, as in `Owned rows (7:54)`.
 
