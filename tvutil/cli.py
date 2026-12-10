@@ -152,7 +152,34 @@ def _check(folder, *, hashes: bool) -> int:
         print("Catalog matches the files. Captions are optional.")
         return 0
     print(f"{len(bad)} problem{'s' if len(bad) != 1 else ''}.")
+    for line in _advice(bad):
+        print(line)
     return 1
+
+
+def _advice(bad: list) -> list[str]:
+    """The command or edit that clears each kind of check failure."""
+    kinds = {item.kind for item in bad}
+    lines: list[str] = []
+    if "new" in kinds:
+        lines.append("Run tv init, then tv init --apply.")
+    hash_mismatch = any(item.kind == "sha256" and not item.detail.endswith("is blank") for item in bad)
+    needs_meta = "size" in kinds or any(item.kind == "sha256" for item in bad)
+    if hash_mismatch:
+        lines.append("Run tv meta --all, then tv meta --all --apply.")
+    elif needs_meta:
+        lines.append("Run tv meta, then tv meta --apply.")
+    if "missing" in kinds:
+        lines.append("Put the missing file back, or delete its entry from media.yaml.")
+    if "key" in kinds:
+        lines.append("Fix logical_key. It must be unique and use only letters, numbers, and ._-.")
+    if "collection" in kinds:
+        lines.append("Remove collection from the entry. Process uses the collection selected on Upload.")
+    if "unsafe" in kinds:
+        lines.append("Fix the path in media.yaml so it stays inside this folder.")
+    if "bad" in kinds:
+        lines.append("Fix the entry in media.yaml. It has to be a mapping.")
+    return lines
 
 
 def _write(folder, notes: list[str], *, apply: bool) -> int:

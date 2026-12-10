@@ -29,7 +29,7 @@ class YamlTests(unittest.TestCase):
         original = SAMPLE.read_text(encoding="utf-8")
         preamble, doc = loads(original)
         self.assertEqual(len(preamble), 2)
-        self.assertEqual(len(doc["entries"]), 3)
+        self.assertEqual(len(doc["entries"]), 4)
         again_preamble, again = loads(dumps(preamble, doc))
         self.assertEqual(again_preamble, preamble)
         self.assertEqual(again["course_hint"], doc["course_hint"])
@@ -39,7 +39,7 @@ class YamlTests(unittest.TestCase):
             self.assertEqual(again["entries"][path]["logical_key"], entry["logical_key"])
             self.assertEqual(again["entries"][path]["size"], entry["size"])
             self.assertEqual(again["entries"][path]["sha256"], entry["sha256"])
-            self.assertEqual(again["entries"][path]["description"], entry["description"])
+            self.assertEqual(again["entries"][path].get("description"), entry.get("description"))
 
     def test_php_parser_accepts_dump(self) -> None:
         preamble, doc = loads(SAMPLE.read_text(encoding="utf-8"))
@@ -50,7 +50,7 @@ class YamlTests(unittest.TestCase):
             script = r"""
 require "/Users/csev/htdocs/tsugi-video/src/bootstrap.php";
 $doc = parse_media_yaml(file_get_contents($argv[1]));
-if (!isset($doc["entries"]) || count($doc["entries"]) !== 3) { fwrite(STDERR, "bad entries\n"); exit(1); }
+if (!isset($doc["entries"]) || count($doc["entries"]) !== 4) { fwrite(STDERR, "bad entries\n"); exit(1); }
 $week = $doc["entries"]["2026-11-16-Week12.m4v"];
 if ($week["logical_key"] !== "DJF26_12") { fwrite(STDERR, "key\n"); exit(1); }
 if ((string) $week["size"] !== "592027748") { fwrite(STDERR, "size\n"); exit(1); }
@@ -203,10 +203,38 @@ Menus and crispy forms come next.
 
 
 class CliTests(unittest.TestCase):
+    def test_check_tells_you_to_init_a_new_video(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "2026-12-10-Final.m4v").write_bytes(b"not a video")
+            result = subprocess.run([str(TV), "check", str(folder)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("2026-12-10-Final.m4v", result.stdout)
+        self.assertIn("Run tv init, then tv init --apply.", result.stdout)
+
+    def test_check_tells_you_which_meta_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "clip.m4v"
+            clip.write_bytes(b"not a video")
+            (folder / "media.yaml").write_text(
+                "entries:\n  clip.m4v:\n    size: 1\n    sha256: aaaa\n",
+                encoding="utf-8",
+            )
+            sized = subprocess.run([str(TV), "check", str(folder)], capture_output=True, text=True)
+            self.assertIn("Run tv meta, then tv meta --apply.", sized.stdout)
+            (folder / "media.yaml").write_text(
+                f"entries:\n  clip.m4v:\n    size: {clip.stat().st_size}\n    sha256: aaaa\n",
+                encoding="utf-8",
+            )
+            hashed = subprocess.run([str(TV), "check", "--hashes", str(folder)], capture_output=True, text=True)
+            self.assertIn("Run tv meta --all, then tv meta --all --apply.", hashed.stdout)
+            self.assertNotIn("tv meta, then tv meta --apply.", hashed.stdout)
+
     def test_check_real_folder(self) -> None:
         result = subprocess.run([str(TV), "check", str(SAMPLE.parent)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("3 entries", result.stdout)
+        self.assertIn("4 entries", result.stdout)
         self.assertIn("In step.", result.stdout)
 
 
