@@ -18,19 +18,15 @@ SX64-2026-Fall-Media/
 
 ## Setup
 
-Python 3.9+ from the standard library is enough for `check`, `init`, and `meta`. `ffprobe` (from ffmpeg) fills in duration.
-
-`tv captions` needs `whisper-cli` from whisper.cpp, plus a ggml model:
+On macOS, from this repo:
 
 ```bash
-brew install ffmpeg whisper-cpp
-mkdir -p "$HOME/models"
-curl -L -o "$HOME/models/ggml-medium.bin" \
-  "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin"
-whisper-cli --help
+bin/install-macos.sh
 ```
 
-The default model path is `$HOME/models/ggml-medium.bin`. Override it with `WHISPER_MODEL` or `MODEL`. Override the binary with `WHISPER`.
+Re-run it whenever you like. It installs `ffmpeg`, `whisper-cpp`, and `llama.cpp` with Homebrew when those commands are missing, downloads `~/models/ggml-medium.bin` and `~/models/Qwen3-4B-Q4_K_M.gguf` when those files are missing, and links `tv` into `~/bin`. Python 3.9+ has to already be on `PATH`. `check`, `init`, and `meta` use only the standard library. `ffprobe` fills in duration.
+
+`WHISPER_MODEL` or `MODEL` overrides the Whisper model. `WHISPER` overrides `whisper-cli`. `LLAMA_MODEL` overrides the Qwen file. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset.
 
 Each collection has a `media.env`. Source it from that folder (or a folder inside it). It puts `tv` on `PATH` and sets `MEDIA_ROOT` to the collection, so the commands use that folder:
 
@@ -83,12 +79,7 @@ Keep a lecture to about **30 minutes or less** when you want `tv describe` to dr
 
 When `title` and `description` are both empty, those two fields are filled. When either one already has text, both are left alone and the draft is written to `title_ai` and `description_ai`. A blank `tags` field is filled. Tags that are already set stay put, and the draft is written to `tags_ai`. A later run skips an entry that already has its AI fields and its tags unless you pass `--force`.
 
-```bash
-brew install llama.cpp
-llama-cli -hf ggml-org/Qwen3-4B-GGUF:Q4_K_M
-```
-
-That download is stored in the Hugging Face cache at `~/.cache/huggingface`, which `llama-cli -hf` reuses. It is not copied into `~/models`. Link it there so `tv describe` can see a normal file:
+`bin/install-macos.sh` downloads that GGUF straight into `~/models`. `llama-cli -hf ggml-org/Qwen3-4B-GGUF:Q4_K_M` stores the same file in the Hugging Face cache at `~/.cache/huggingface` and does not copy it. A link works too:
 
 ```bash
 ln -sfn ~/.cache/huggingface/hub/models--ggml-org--Qwen3-4B-GGUF/snapshots/*/Qwen3-4B-Q4_K_M.gguf \
