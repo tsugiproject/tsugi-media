@@ -215,6 +215,7 @@ _ENTRY_FIRST = (
     "title",
     "title_ai",
     "tags",
+    "tags_ai",
     "size",
     "sha256",
     "duration",

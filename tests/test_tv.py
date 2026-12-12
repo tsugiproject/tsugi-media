@@ -10,13 +10,21 @@ from pathlib import Path
 from tvutil.captions import apply_rules, load_rules
 from tvutil.catalog import (
     add_missing,
+    apply_meta,
     logical_key_from_path,
     open_folder,
     problems,
     check_folder,
     save,
 )
-from tvutil.describe import assign_draft, llama_argv, parse_draft, plan as describe_plan
+from tvutil.describe import (
+    assign_draft,
+    assign_tags,
+    drafts_complete,
+    llama_argv,
+    parse_draft,
+    plan as describe_plan,
+)
 from tvutil.yamlio import dumps, loads
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +118,47 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(entry["size"], clip.stat().st_size)
             self.assertEqual(checked.doc["course_hint"], "Sample course")
 
+    def test_meta_fills_key_and_hash_without_dropping_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "01-Intro" / "01-Intro-A.m4v"
+            clip.parent.mkdir()
+            clip.write_bytes(b"not-a-video-but-bytes")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  01-Intro/01-Intro-A.m4v:\n"
+                "    title: Why Program\n"
+                "    ai_title: Kept AI title\n"
+                "    tags: python, py4e\n"
+                "    youtube_id: xyz\n"
+                "    md5: abc\n"
+                "    size: 1\n"
+                "    duration: 751\n"
+                "    duration_text: '12:31'\n"
+                "    description: |\n"
+                "      Kept description.\n",
+                encoding="utf-8",
+            )
+            opened = open_folder(folder)
+            notes = apply_meta(opened, only=[], everything=False)
+            self.assertTrue(any("logical_key" in line and "sha256" in line for line in notes))
+            save(opened)
+            entry = open_folder(folder).entries["01-Intro/01-Intro-A.m4v"]
+            self.assertEqual(entry["logical_key"], "01_Intro_01_Intro_A")
+            self.assertEqual(entry["size"], clip.stat().st_size)
+            self.assertEqual(len(entry["sha256"]), 64)
+            self.assertEqual(entry["title"], "Why Program")
+            self.assertEqual(entry["ai_title"], "Kept AI title")
+            self.assertEqual(entry["tags"], "python, py4e")
+            self.assertEqual(entry["youtube_id"], "xyz")
+            self.assertEqual(entry["md5"], "abc")
+            self.assertIn("Kept description.", entry["description"])
+            again = apply_meta(open_folder(folder), only=[], everything=False)
+            self.assertTrue(any(line.startswith("ok    ") for line in again))
+            kept = open_folder(folder).entries["01-Intro/01-Intro-A.m4v"]
+            self.assertEqual(kept["logical_key"], "01_Intro_01_Intro_A")
+            self.assertEqual(kept["tags"], "python, py4e")
+
     def test_replacements_leave_timestamps_alone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rules = Path(tmp) / "sample-whisper-replacements.txt"
@@ -141,9 +190,17 @@ class DescribeTests(unittest.TestCase):
 {"title": "Owned rows", "description": "The class walks through rows a user owns."}
 ```
 """
-        title, description = parse_draft(raw)
+        title, description, tags = parse_draft(raw)
         self.assertEqual(title, "Owned rows")
         self.assertIn("rows a user owns", description)
+        self.assertEqual(tags, "")
+
+    def test_parse_json_tags_drop_short_ones(self) -> None:
+        raw = '{"title": "Lists", "description": "A list holds items.", "tags": ["py", "lists", "C", "<html>"]}'
+        title, description, tags = parse_draft(raw)
+        self.assertEqual(title, "Lists")
+        self.assertIn("holds items", description)
+        self.assertEqual(tags, "lists, html")
 
     def test_parse_draft_strips_think_block(self) -> None:
         raw = """<think>scratch</think>
@@ -155,10 +212,11 @@ The lecture walks through rows a user owns.
 
 Menus and crispy forms come next.
 """
-        title, description = parse_draft(raw)
+        title, description, tags = parse_draft(raw)
         self.assertEqual(title, "Owned rows and crispy forms")
         self.assertIn("rows a user owns", description)
         self.assertIn("crispy forms", description)
+        self.assertEqual(tags, "")
 
     def test_assign_draft_fills_blank_catalog_fields(self) -> None:
         entry = {"tags": "djf26", "duration": 474}
@@ -167,6 +225,25 @@ Menus and crispy forms come next.
         self.assertEqual(entry["title"], "Owned rows (7:54)")
         self.assertTrue(entry["description"].endswith("\n"))
         self.assertNotIn("title_ai", entry)
+        self.assertEqual(assign_tags(entry, "django, forms", "djf26, django"), "tags_ai")
+        self.assertEqual(entry["tags"], "djf26")
+        self.assertEqual(entry["tags_ai"], "django, forms, djf26")
+        blank = {"duration": 10}
+        self.assertEqual(assign_tags(blank, "py, lists"), "tags")
+        self.assertEqual(blank["tags"], "lists")
+        self.assertTrue(drafts_complete({
+            "title": "old",
+            "description": "kept",
+            "title_ai": "draft",
+            "description_ai": "draft",
+            "tags": "py4e",
+        }))
+        self.assertFalse(drafts_complete({
+            "title": "old",
+            "description": "kept",
+            "title_ai": "draft",
+            "description_ai": "draft",
+        }))
 
     def test_assign_draft_keeps_an_existing_title(self) -> None:
         entry = {"title": "old", "tags": "djf26, si357", "duration": 474, "description": "Kept.\n"}
@@ -177,11 +254,16 @@ Menus and crispy forms come next.
         self.assertEqual(entry["title_ai"], "Owned rows (7:54)")
         self.assertEqual(entry["tags"], "djf26, si357")
         self.assertIn("Second paragraph.", entry["description_ai"])
+        self.assertEqual(assign_tags(entry, "python, C, <html>, python, loops"), "tags_ai")
+        self.assertEqual(entry["tags"], "djf26, si357")
+        self.assertEqual(entry["tags_ai"], "python, html, loops")
         text = dumps([], {"entries": {"clip.m4v": entry}})
         _preamble, doc = loads(text)
         saved = doc["entries"]["clip.m4v"]
         self.assertEqual(saved["title"], "old")
         self.assertEqual(saved["title_ai"], "Owned rows (7:54)")
+        self.assertEqual(saved["tags"], "djf26, si357")
+        self.assertEqual(saved["tags_ai"], "python, html, loops")
         self.assertIn("Second paragraph.", saved["description_ai"])
 
     def test_describe_plan_needs_a_transcript(self) -> None:
@@ -230,6 +312,64 @@ class CliTests(unittest.TestCase):
             hashed = subprocess.run([str(TV), "check", "--hashes", str(folder)], capture_output=True, text=True)
             self.assertIn("Run tv meta --all, then tv meta --all --apply.", hashed.stdout)
             self.assertNotIn("tv meta, then tv meta --apply.", hashed.stdout)
+
+    def test_all_dry_run_does_not_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "clip.m4v").write_bytes(b"not a video")
+            result = subprocess.run([str(TV), "all", str(folder)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("add   clip.m4v", result.stdout)
+            self.assertIn("transcribe -> captions/clip.vtt  clip.m4v", result.stdout)
+            self.assertIn("Dry run. Pass --apply to write media.yaml, transcribe, and draft titles.", result.stdout)
+            self.assertFalse((folder / "media.yaml").exists())
+
+    def test_all_apply_writes_a_new_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "clip.m4v").write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            result = subprocess.run([str(TV), "all", "--apply", str(folder)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Wrote ", result.stdout)
+            text = (folder / "media.yaml").read_text(encoding="utf-8")
+            self.assertIn("logical_key: clip", text)
+            self.assertIn("sha256:", text)
+
+    def test_all_apply_leaves_a_finished_folder_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "clip.m4v"
+            clip.write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            (captions / "clip.txt").write_text("hello\n", encoding="utf-8")
+            yaml_path = folder / "media.yaml"
+            yaml_path.write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    logical_key: clip\n"
+                f"    title: Clip\n"
+                "    title_ai: Clip draft\n"
+                "    tags: python, loops\n"
+                "    size: 11\n"
+                "    sha256: abc\n"
+                "    duration: 1\n"
+                "    duration_text: '0:01'\n"
+                "    description_ai: |\n"
+                "      Draft.\n"
+                "    description: |\n"
+                "      Kept.\n",
+                encoding="utf-8",
+            )
+            before = yaml_path.read_text(encoding="utf-8")
+            result = subprocess.run([str(TV), "all", "--apply", str(folder)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Nothing to change.", result.stdout)
+            self.assertEqual(yaml_path.read_text(encoding="utf-8"), before)
 
     def test_check_real_folder(self) -> None:
         result = subprocess.run([str(TV), "check", str(SAMPLE.parent)], capture_output=True, text=True)

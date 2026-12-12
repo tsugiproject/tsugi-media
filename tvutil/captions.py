@@ -1,7 +1,7 @@
 """Transcribe a folder into captions/ paths Tsugi Video already understands.
 
 lesson/clip.m4v is written to captions/lesson/clip.vtt. A video that already
-has that file is left alone. Process media.yaml then publishes the file and
+has that file is left alone. Tsugi Video publishes the file and
 does not run Whisper again.
 """
 

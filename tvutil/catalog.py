@@ -15,7 +15,7 @@ from tvutil.yamlio import YamlError, load_file, write_file
 
 VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpg", ".mpeg"}
 NEW_FILE_COMMENT = [
-    "# Drop this folder on Upload, then Process media.yaml.",
+    "# Drop this folder on Upload. Tsugi Video reads media.yaml.",
     "# collection is omitted so the selected collection is used.",
 ]
 
@@ -208,7 +208,7 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
                 Finding(
                     "collection",
                     rel,
-                    f"collection is {collection}; Process skips an entry that names a different collection",
+                    f"collection is {collection}; Tsugi Video skips an entry that names a different collection",
                 )
             )
         path = folder.path / rel
@@ -231,7 +231,7 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
                 findings.append(Finding("sha256", rel, f"yaml {yaml_sha}; file is {actual}"))
         caption = folder.path / caption_rel(rel)
         if not caption.is_file():
-            findings.append(Finding("captions", rel, "no captions file; Process will transcribe"))
+            findings.append(Finding("captions", rel, "no captions file; Tsugi Video will transcribe"))
     for rel in on_disk:
         if rel not in entries:
             findings.append(Finding("new", rel, "in the folder, not in media.yaml"))
@@ -244,9 +244,11 @@ def problems(findings: list[Finding]) -> list[Finding]:
 
 
 def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str]:
-    """Refresh size, sha256, and duration. Titles and descriptions stay put.
+    """Refresh size, sha256, and duration, and fill a blank logical_key.
 
-    A matching size keeps the existing sha256 unless --all is set.
+    Titles, tags, descriptions, and every other field stay as they are.
+    A key that is already set is not replaced. A matching size keeps the
+    existing sha256 unless --all is set.
     """
     notes: list[str] = []
     wanted = set(only)
@@ -264,15 +266,19 @@ def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str
         disk_size = path.stat().st_size
         yaml_size = as_int(entry.get("size"))
         have_sha = text_of(entry.get("sha256")) != ""
+        have_key = text_of(entry.get("logical_key")) != ""
         have_duration = as_int(entry.get("duration")) is not None and text_of(entry.get("duration_text")) != ""
         size_differs = yaml_size != disk_size
-        if not everything and not size_differs and have_sha and have_duration:
+        if not everything and not size_differs and have_sha and have_duration and have_key:
             notes.append(f"ok    {rel}")
             continue
         reasons = []
         if size_differs:
             reasons.append(f"size {yaml_size} -> {disk_size}")
         entry["size"] = disk_size
+        if not have_key:
+            entry["logical_key"] = logical_key_from_path(rel)
+            reasons.append("logical_key")
         if everything or size_differs or not have_sha:
             entry["sha256"] = file_sha256(path)
             reasons.append("sha256")

@@ -14,7 +14,7 @@ SX64-2026-Fall-Media/
   whisper/dj4e-whisper-replacements.txt
 ```
 
-`collection` is left out of `media.yaml`. Process uses the collection you selected on the Upload page.
+`collection` is left out of `media.yaml`. Tsugi Video uses the collection you selected on the Upload page.
 
 ## Setup
 
@@ -53,8 +53,8 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv init` | Add an entry for every video the file does not already name. Dry run. |
 | `tv init --apply` | Write those entries. Existing titles and keys are left as they are. |
 | `tv init --apply --hint 'SI 357, Django'` | Also set `course_hint`, which Whisper uses as its prompt. |
-| `tv meta` | Show size, sha256, and duration that differ from the files. A matching size is not re-hashed. |
-| `tv meta --apply` | Write that metadata. Titles, tags, and descriptions stay put. |
+| `tv meta` | Show size, sha256, and duration that differ from the files, and a blank logical_key. A matching size is not re-hashed. |
+| `tv meta --apply` | Write that metadata. Titles, tags, descriptions, and every other field stay put. A logical_key that is already set is not replaced. |
 | `tv meta --all --apply` | Re-hash every file. |
 | `tv captions` | List videos that still need `captions/<same-path>.vtt`. |
 | `tv captions --apply` | Transcribe those with whisper-cli. |
@@ -63,7 +63,9 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv describe` | List videos whose caption transcript can draft a title and description. |
 | `tv describe --apply` | Run `llama-cli`. Fill a blank title and description, or store a draft in `title_ai` and `description_ai`. |
 | `tv describe --apply --only 2026-11-16-Week12.m4v` | One file. |
-| `tv describe --apply --force` | Replace `title_ai` and `description_ai` when they are already set. |
+| `tv describe --apply --force` | Replace `title_ai`, `description_ai`, and `tags_ai` when they are already set. |
+| `tv all` | Run init, meta, captions, and describe. Dry run. |
+| `tv all --apply` | Write the catalog, transcribe videos that have no captions, and draft titles. |
 
 `init` builds `logical_key` the same way Tsugi Video does when the key is blank: drop the suffix, turn every other non-letter and non-number into `_`. `lesson-01/hello.mp4` becomes `lesson_01_hello`. Change the key in `media.yaml` when you want a shorter public id such as `DJF26_12`.
 
@@ -77,9 +79,9 @@ Vocabulary is one term per line. Replacement rules are `incorrect => correct`. T
 
 Keep a lecture to about **30 minutes or less** when you want `tv describe` to draft a title and description. The context window is 8,192 tokens and has to hold the transcript plus the reply. Around 35 minutes of talking, at the pace of these lectures, the JSON starts getting cut off. Whisper itself will still transcribe a longer recording.
 
-`tv describe --apply` reads `captions/<same-path>.txt` and runs `llama-cli` from llama.cpp on a GGUF file. The model is asked for JSON with a short title and a one-paragraph description. The title keeps the duration already stored on the entry, as in `Owned rows (7:54)`.
+`tv describe --apply` reads `captions/<same-path>.txt` and runs `llama-cli` from llama.cpp on a GGUF file. The model is asked for JSON with a short title, a one-paragraph description, and comma-separated tags. Each tag has to be at least 3 characters. The title keeps the duration already stored on the entry, as in `Owned rows (7:54)`. Course `extra_tags` from `media.yaml` are appended, without duplicates.
 
-When `title` and `description` are both empty, those two fields are filled. When either one already has text, both are left alone and the draft is written to `title_ai` and `description_ai`. Tags stay as they are. A later run skips an entry that already has both AI fields unless you pass `--force`.
+When `title` and `description` are both empty, those two fields are filled. When either one already has text, both are left alone and the draft is written to `title_ai` and `description_ai`. A blank `tags` field is filled. Tags that are already set stay put, and the draft is written to `tags_ai`. A later run skips an entry that already has its AI fields and its tags unless you pass `--force`.
 
 ```bash
 brew install llama.cpp
@@ -104,8 +106,8 @@ llama-cli \
     --single-turn \
     -c 8192 \
     -n 512 \
-    -p "Generate a short title and a one-paragraph
-    description of this educational video.
+    -p "Generate a short title, a one-paragraph
+    description, and tags for this educational video.
     Return JSON only.
 
     Transcript:
@@ -122,4 +124,4 @@ tv check
 tv meta
 ```
 
-The three week lectures already have titles, keys, sizes, and hashes. `tv meta` will offer to add `duration` and `duration_text`. Those fields are for you; Process ignores them. Pass `--apply` when you want them written.
+The three week lectures already have titles, keys, sizes, and hashes. `tv meta` will offer to add `duration` and `duration_text`. Those fields are for you; Tsugi Video ignores them. Pass `--apply` when you want them written.

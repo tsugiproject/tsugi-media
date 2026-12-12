@@ -31,24 +31,32 @@ def main(argv: list[str] | None = None) -> int:
     init.add_argument("--apply", action="store_true", help="Write media.yaml. The default is a dry run.")
     init.add_argument("--hint", default=None, help="Set course_hint, passed to Whisper as prompt context.")
 
-    meta = sub.add_parser("meta", help="Refresh size, sha256, and duration from the files")
+    meta = sub.add_parser("meta", help="Refresh size, sha256, duration, and a blank logical_key")
     _folder_arg(meta)
     meta.add_argument("--apply", action="store_true", help="Write media.yaml. The default is a dry run.")
     meta.add_argument("--all", action="store_true", help="Re-hash every file, even when the size matches.")
     meta.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
-    captions = sub.add_parser("captions", help="Transcribe into captions/ so Process skips Whisper")
+    captions = sub.add_parser("captions", help="Transcribe into captions/ so Tsugi Video skips Whisper")
     _folder_arg(captions)
     captions.add_argument("--apply", action="store_true", help="Run Whisper. The default lists what it would do.")
     captions.add_argument("--force", action="store_true", help="Replace a captions file that already exists.")
     captions.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
-    draft = sub.add_parser("describe", help="Draft a title and description from the caption transcript")
+    draft = sub.add_parser("describe", help="Draft a title, description, and tags from the caption transcript")
     _folder_arg(draft)
     draft.add_argument("--apply", action="store_true", help="Run llama-cli and write media.yaml. The default only lists transcripts.")
-    draft.add_argument("--force", action="store_true", help="Replace title_ai and description_ai when they are already set.")
+    draft.add_argument("--force", action="store_true", help="Replace title_ai, description_ai, and tags_ai when they are already set.")
     draft.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
     draft.add_argument("--model", default=None, help="GGUF model file (default: $LLAMA_MODEL, or the only .gguf in ~/models).")
+
+    every = sub.add_parser("all", help="Run init, meta, captions, and describe")
+    _folder_arg(every)
+    every.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write media.yaml, transcribe, and draft titles. The default is a dry run.",
+    )
 
     sub.add_parser("help", help="Show this help")
 
@@ -111,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
             save(folder)
             print(f"Wrote {folder.yaml_path}")
         return 1 if failures else 0
+    if args.cmd == "all":
+        return _all(folder, apply=args.apply)
     parser.error(f"unknown command {args.cmd}")
     return 2
 
@@ -174,12 +184,83 @@ def _advice(bad: list) -> list[str]:
     if "key" in kinds:
         lines.append("Fix logical_key. It must be unique and use only letters, numbers, and ._-.")
     if "collection" in kinds:
-        lines.append("Remove collection from the entry. Process uses the collection selected on Upload.")
+        lines.append("Remove collection from the entry. Tsugi Video uses the collection selected on Upload.")
     if "unsafe" in kinds:
         lines.append("Fix the path in media.yaml so it stays inside this folder.")
     if "bad" in kinds:
         lines.append("Fix the entry in media.yaml. It has to be a mapping.")
     return lines
+
+
+def _all(folder, *, apply: bool) -> int:
+    """Init, then meta, then captions, then describe.
+
+    A dry run lists every step. --apply writes the catalog, transcribes videos
+    that have no captions, and drafts titles from transcripts that are ready.
+    """
+    init_notes = add_missing(folder, hint=None)
+    meta_notes = apply_meta(folder, only=[], everything=False)
+    caption_rows = plan(folder, only=[], force=False)
+    draft_rows = describe_plan(folder, only=[], force=False)
+    if not init_notes and not meta_notes and not caption_rows and not draft_rows:
+        print("No videos.")
+        return 0
+
+    yaml_changing = [
+        line for line in init_notes + meta_notes if line.startswith(("add ", "meta ", "course_hint"))
+    ]
+    need_captions = any(state.startswith("transcribe") for _rel, state in caption_rows)
+    need_drafts = any(state.startswith("draft ") for _rel, state in draft_rows)
+
+    if not apply:
+        print("init")
+        for line in init_notes:
+            print(line)
+        print("\nmeta")
+        for line in meta_notes:
+            print(line)
+        print("\ncaptions")
+        for rel, state in caption_rows:
+            print(f"{state}  {rel}")
+        print("\ndescribe")
+        for rel, state in draft_rows:
+            print(f"{state}  {rel}")
+        if not yaml_changing and not need_captions and not need_drafts:
+            print("\nNothing to change.")
+            return 0
+        print("\nDry run. Pass --apply to write media.yaml, transcribe, and draft titles.")
+        return 0
+
+    print("init")
+    for line in init_notes:
+        print(line)
+    print("\nmeta")
+    for line in meta_notes:
+        print(line)
+    if not yaml_changing and not need_captions and not need_drafts:
+        print("\nNothing to change.")
+        return 0
+    if yaml_changing:
+        save(folder)
+        print(f"\nWrote {folder.yaml_path}")
+    failures = 0
+    if need_captions:
+        print("\ncaptions")
+        failures += transcribe(folder, only=[], force=False)
+    if need_drafts:
+        print("\ndescribe")
+        draft_failures, wrote = describe(
+            folder,
+            only=[],
+            force=False,
+            model=None,
+            timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
+        )
+        failures += draft_failures
+        if wrote:
+            save(folder)
+            print(f"Wrote {folder.yaml_path}")
+    return 1 if failures else 0
 
 
 def _write(folder, notes: list[str], *, apply: bool) -> int:

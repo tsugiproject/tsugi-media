@@ -1,9 +1,11 @@
-"""Draft a title and description from a caption transcript.
+"""Draft a title, description, and tags from a caption transcript.
 
 Reads captions/<same-path>.txt, which `tv captions` writes next to the WebVTT.
 llama.cpp (`llama-cli --single-turn`) writes the words from a local GGUF file.
 A blank title and description are filled in. If either is already set, those
 stay put and the draft is stored as `title_ai` and `description_ai`.
+A blank tags field is filled. Tags that are already set stay put, and the
+draft is stored as `tags_ai`.
 """
 
 from __future__ import annotations
@@ -45,13 +47,8 @@ def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str
             rows.append((rel, f"missing {transcript_rel(rel)}"))
             continue
         entry = entry_map(folder.entries[rel], rel)
-        if (
-            not catalog_blank(entry)
-            and text_of(entry.get("title_ai"))
-            and text_of(entry.get("description_ai"))
-            and not force
-        ):
-            rows.append((rel, "have title_ai"))
+        if drafts_complete(entry) and not force:
+            rows.append((rel, "have drafts"))
             continue
         rows.append((rel, f"draft from {transcript_rel(rel)}"))
     return rows
@@ -90,16 +87,19 @@ def describe(
         print(f"run   {rel}")
         try:
             raw = llama_complete(binary, chosen, prompt_for(hint, transcript), timeout)
-            title, description = parse_draft(raw)
+            title, description, tags = parse_draft(raw)
         except SystemExit as exc:
             print(f"fail  {rel}  {exc}")
             failures += 1
             continue
         entry = entry_map(folder.entries[rel], rel)
         placed = assign_draft(entry, title, description)
+        tag_field = assign_tags(entry, tags, text_of(folder.doc.get("extra_tags")))
         folder.entries[rel] = entry
         wrote += 1
         print(f"      {placed}  {entry[placed]}")
+        if tag_field:
+            print(f"      {tag_field}  {entry[tag_field]}")
     if wrote == 0 and failures == 0:
         print("Nothing to draft.")
     return failures, wrote
@@ -107,6 +107,15 @@ def describe(
 
 def catalog_blank(entry: dict) -> bool:
     return text_of(entry.get("title")) == "" and text_of(entry.get("description")) == ""
+
+
+def drafts_complete(entry: dict) -> bool:
+    """True when another run would not fill a blank title, description, or tags."""
+    if catalog_blank(entry):
+        return False
+    if not text_of(entry.get("title_ai")) or not text_of(entry.get("description_ai")):
+        return False
+    return text_of(entry.get("tags")) != "" or text_of(entry.get("tags_ai")) != ""
 
 
 def assign_draft(entry: dict, title: str, description: str) -> str:
@@ -120,6 +129,44 @@ def assign_draft(entry: dict, title: str, description: str) -> str:
     entry["title_ai"] = clocked
     entry["description_ai"] = body
     return "title_ai"
+
+
+def assign_tags(entry: dict, tags: str, extra: str = "") -> str | None:
+    """Fill a blank tags field, or store a draft in tags_ai.
+
+    Returns the field that was written, or None when the model gave no usable tags.
+    Tags already on the entry are left as they are.
+    """
+    cleaned = merge_tags(clean_tags(tags), extra)
+    if not cleaned:
+        return None
+    if text_of(entry.get("tags")) == "":
+        entry["tags"] = cleaned
+        return "tags"
+    entry["tags_ai"] = cleaned
+    return "tags_ai"
+
+
+def clean_tags(raw: str) -> str:
+    """Comma-separated tags. Drops anything shorter than 3 characters."""
+    parts: list[str] = []
+    seen: set[str] = set()
+    for piece in raw.replace("\n", ",").split(","):
+        tag = piece.replace("<", "").replace(">", "").replace("`", "")
+        tag = re.sub(r"\s+", " ", tag).strip(" ,")
+        if len(tag) < 3:
+            continue
+        key = tag.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append(tag)
+    return ", ".join(parts)
+
+
+def merge_tags(tags: str, extra: str) -> str:
+    """Append course extra_tags, skipping duplicates."""
+    return clean_tags(", ".join(part for part in (tags, extra) if part))
 
 
 def with_clock(title: str, entry: dict) -> str:
@@ -138,8 +185,10 @@ def bare_title(title: str) -> str:
 
 def prompt_for(hint: str, transcript: str) -> str:
     context = f"\nCourse context: {hint}\n" if hint else "\n"
-    return f"""Generate a short title and a one-paragraph description of this educational video.
-Return JSON only, with keys "title" and "description".
+    return f"""Generate a short title, a one-paragraph description, and tags for this educational video.
+Return JSON only, with keys "title", "description", and "tags".
+"tags" is a comma-separated list of technical keywords from the transcript.
+Each tag is at least 3 characters. Do not use single-letter tags or HTML.
 Use only what the transcript supports. Do not invent names, dates, or topics.
 {context}
 Transcript:
@@ -147,7 +196,7 @@ Transcript:
 """
 
 
-def parse_draft(raw: str) -> tuple[str, str]:
+def parse_draft(raw: str) -> tuple[str, str, str]:
     text = strip_fences(raw)
     text = _THINK.sub("", text)
     text = re.sub(r"\[Start thinking\].*?\[End thinking\]", "", text, flags=re.DOTALL).strip()
@@ -155,28 +204,33 @@ def parse_draft(raw: str) -> tuple[str, str]:
     if parsed is not None:
         return parsed
     match = re.search(
-        r"TITLE\s*\n(?P<title>.+?)\n+\s*DESCRIPTION\s*\n(?P<description>.+)\Z",
+        r"TITLE\s*\n(?P<title>.+?)\n+"
+        r"(?:TAGS\s*\n(?P<tags>.+?)\n+)?"
+        r"DESCRIPTION\s*\n(?P<description>.+)\Z",
         text,
         flags=re.DOTALL | re.IGNORECASE,
     )
     if match:
         title = match.group("title").strip()
         description = match.group("description").strip()
+        tags = (match.group("tags") or "").strip()
     else:
         parts = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
         if len(parts) < 2:
             raise SystemExit("could not parse a title and description")
         title, description = parts[0], "\n\n".join(parts[1:])
+        tags = ""
     title = re.sub(r"^(TITLE|Title)\s*[:\-]\s*", "", title).strip()
+    tags = re.sub(r"^(TAGS|Tags)\s*[:\-]\s*", "", tags).strip()
     description = re.sub(r"^(DESCRIPTION|Description)\s*[:\-]\s*", "", description, count=1).strip()
     title = one_line(clean_text(title))
     description = clean_text(description).strip()
     if not title or not description:
         raise SystemExit("the draft title or description was empty")
-    return title, description
+    return title, description, clean_tags(tags)
 
 
-def parse_json_draft(text: str) -> tuple[str, str] | None:
+def parse_json_draft(text: str) -> tuple[str, str, str] | None:
     start = text.find("{")
     end = text.rfind("}")
     if start < 0 or end <= start:
@@ -195,7 +249,15 @@ def parse_json_draft(text: str) -> tuple[str, str] | None:
     description = clean_text(description).strip()
     if not title or not description:
         return None
-    return title, description
+    return title, description, clean_tags(tags_text(data.get("tags")))
+
+
+def tags_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    return ""
 
 
 def find_llama() -> str:
