@@ -18,7 +18,7 @@ def main(argv: list[str] | None = None) -> int:
         argv = sys.argv[1:]
     parser = argparse.ArgumentParser(
         prog="tv",
-        description="Keep one Tsugi Video folder (videos + media.yaml) in order.",
+        description="Keep one Tsugi Video folder in order, or play a published catalog.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -58,6 +58,34 @@ def main(argv: list[str] | None = None) -> int:
         help="Write media.yaml, transcribe, and draft titles. The default is a dry run.",
     )
 
+    qa = sub.add_parser("qa", help="Play a published catalog in a browser")
+    qa.add_argument("catalog", help="URL of a public catalog.json")
+    qa.add_argument("--verbose", action="store_true", help="Print timings as each video plays")
+    qa.add_argument("--debug", action="store_true", help="Also print network, console, and media events")
+    qa.add_argument("--headed", action="store_true", help="Show the browser window")
+    pace = qa.add_mutually_exclusive_group()
+    pace.add_argument("--quick", action="store_true", help="Play about three seconds from the start")
+    pace.add_argument("--full", action="store_true", help="Play each video from start to end")
+    qa.add_argument("--limit", type=_positive_int, default=None, help="Stop after this many videos")
+    qa.add_argument("--match", default=None, help="Only videos whose URL or title contains this text")
+    qa.add_argument(
+        "--require-captions",
+        action="store_true",
+        help="Fail a video that has no captions. The default is a warning",
+    )
+    qa.add_argument("--report", metavar="FILE", default=None, help="Write a JSON report, updating it as videos finish")
+    qa.add_argument(
+        "--timeout",
+        type=_positive_float,
+        default=15,
+        help="Seconds to wait for one operation (default 15). A full video is not limited to this",
+    )
+    qa.add_argument(
+        "--artifacts",
+        default="qa-results",
+        help="Directory for screenshots and logs after a failure (default: qa-results)",
+    )
+
     sub.add_parser("help", help="Show this help")
 
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -68,6 +96,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "help":
         parser.print_help()
         return 0
+    if args.cmd == "qa":
+        from tvutil.qa import main as qa_main
+
+        return qa_main(args)
     try:
         folder = open_folder(_collection(args.folder))
     except YamlError as exc:
@@ -123,6 +155,26 @@ def main(argv: list[str] | None = None) -> int:
         return _all(folder, apply=args.apply)
     parser.error(f"unknown command {args.cmd}")
     return 2
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
+def _positive_float(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be greater than 0") from exc
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return number
 
 
 def _folder_arg(parser: argparse.ArgumentParser) -> None:

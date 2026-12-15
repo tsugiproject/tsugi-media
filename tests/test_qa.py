@@ -1,0 +1,810 @@
+"""Catalog parsing, playback planning, and tv qa exit codes.
+
+Browser tests are skipped unless the QA virtual environment and Google Chrome
+are installed. They serve a local file and do not call the network.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from tvutil.qa import (
+    QA_HEADER,
+    QA_HEADER_VALUE,
+    CaptionTrack,
+    CatalogError,
+    FetchResponse,
+    QaConfig,
+    VideoResult,
+    apply_qa_header,
+    caption_summary,
+    catalog_headers,
+    classify,
+    exit_code,
+    format_clock,
+    interpreter_action,
+    is_abort,
+    is_ignorable_url,
+    judge_captions,
+    load_catalog,
+    media_kind,
+    origin_of,
+    problem_message,
+    redact_url,
+    run,
+    sample_points,
+    select_work,
+    summary_lines,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+TV = ROOT / "bin" / "tv"
+VENV_PYTHON = Path.home() / ".tsugi-media" / "qa-venv" / "bin" / "python"
+
+
+def feed(items, **extra):
+    document = {
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": extra.pop("title", "DJ4E"),
+        "home_page_url": "https://video.tsugi.org/watch/DJ4E",
+        "items": items,
+    }
+    document.update(extra)
+    return document
+
+
+def item(key, title=None):
+    url = f"https://video.tsugi.org/embed/DJ4E/{key}"
+    return {
+        "id": url,
+        "url": url,
+        "title": title or key,
+        "content_text": "",
+    }
+
+
+def response(document, url="https://video.tsugi.org/watch/DJ4E/catalog.json", status=200):
+    body = document if isinstance(document, bytes) else json.dumps(document).encode()
+    return FetchResponse(status=status, body=body, url=url, content_type="application/feed+json")
+
+
+def config(url="https://video.tsugi.org/watch/DJ4E/catalog.json", **kwargs):
+    values = dict(
+        catalog=url,
+        verbose=False,
+        debug=False,
+        headed=False,
+        mode="default",
+        limit=None,
+        match=None,
+        require_captions=False,
+        report=None,
+        timeout=15,
+        artifacts="qa-results",
+    )
+    values.update(kwargs)
+    return QaConfig(**values)
+
+
+class HeaderTests(unittest.TestCase):
+    def test_catalog_fetch_sets_the_qa_header(self) -> None:
+        seen = {}
+
+        def transport(url, headers, timeout):
+            seen["url"] = url
+            seen["headers"] = dict(headers)
+            seen["timeout"] = timeout
+            return response(feed([item("DJ_01_01")]))
+
+        catalog = load_catalog(
+            "https://video.tsugi.org/watch/DJ4E/catalog.json",
+            timeout=9,
+            transport=transport,
+        )
+        self.assertEqual(seen["headers"][QA_HEADER], QA_HEADER_VALUE)
+        self.assertEqual(seen["headers"]["User-Agent"], "tsugi-media qa")
+        self.assertEqual(seen["headers"], catalog_headers())
+        self.assertEqual(seen["timeout"], 9)
+        self.assertEqual(catalog.title, "DJ4E")
+        self.assertEqual(catalog.items[0].identifier, "DJ_01_01")
+        self.assertEqual(catalog.origins, ["https://video.tsugi.org"])
+
+    def test_header_is_added_only_for_the_video_origin(self) -> None:
+        origins = {"https://video.tsugi.org"}
+        same = apply_qa_header({"Accept": "application/json"}, "https://video.tsugi.org/media/a.ts", origins)
+        self.assertEqual(same[QA_HEADER], "1")
+        self.assertEqual(same["Accept"], "application/json")
+        other = apply_qa_header({}, "https://example.com/analytics.js", origins)
+        self.assertNotIn(QA_HEADER, other)
+        blob = apply_qa_header({}, "blob:https://video.tsugi.org/uuid", origins)
+        self.assertNotIn(QA_HEADER, blob)
+        lookalike = apply_qa_header({}, "https://video.tsugi.org.evil.com/a.ts", origins)
+        self.assertNotIn(QA_HEADER, lookalike)
+        self.assertIsNone(origin_of("blob:https://video.tsugi.org/uuid"))
+        self.assertEqual(origin_of("https://video.tsugi.org/embed/DJ4E/DJ_01_01"), "https://video.tsugi.org")
+        self.assertEqual(origin_of("http://127.0.0.1:8765/clip.mp4"), "http://127.0.0.1:8765")
+
+    def test_existing_header_spelling_is_replaced(self) -> None:
+        updated = apply_qa_header(
+            {"x-tsugi-media-qa": "no"},
+            "https://video.tsugi.org/a",
+            {"https://video.tsugi.org"},
+        )
+        self.assertEqual(updated[QA_HEADER], "1")
+        self.assertNotIn("x-tsugi-media-qa", updated)
+
+    def test_urls_drop_userinfo_and_secrets(self) -> None:
+        self.assertEqual(
+            redact_url("https://user:secret@video.tsugi.org/watch/DJ4E/catalog.json"),
+            "https://video.tsugi.org/watch/DJ4E/catalog.json",
+        )
+        self.assertEqual(
+            redact_url("https://video.tsugi.org/a?token=abc&x=1"),
+            "https://video.tsugi.org/a?token=REDACTED&x=1",
+        )
+        self.assertEqual(
+            redact_url("https://video.tsugi.org/embed/DJ4E/DJ_01_01"),
+            "https://video.tsugi.org/embed/DJ4E/DJ_01_01",
+        )
+
+    def test_favicon_and_analytics_are_not_media_failures(self) -> None:
+        self.assertTrue(is_ignorable_url("https://video.tsugi.org/favicon.ico"))
+        self.assertTrue(is_ignorable_url("https://www.google-analytics.com/collect"))
+        self.assertEqual(media_kind("https://video.tsugi.org/media/a/index.m3u8"), "playlist")
+        self.assertEqual(media_kind("https://video.tsugi.org/media/a/720/segment00001.ts"), "segment")
+        self.assertEqual(media_kind("https://video.tsugi.org/media/a/captions.vtt"), "caption")
+        self.assertEqual(media_kind("https://video.tsugi.org/media/a/init.mp4"), "init")
+        self.assertEqual(media_kind("https://video.tsugi.org/assets/player.js"), "script")
+        self.assertEqual(media_kind("https://video.tsugi.org/embed/DJ4E/DJ_01_01"), "")
+        self.assertTrue(is_abort("net::ERR_ABORTED"))
+        self.assertFalse(is_abort("net::ERR_CONNECTION_RESET"))
+        self.assertEqual(
+            problem_message(status=404, error=None, kind="segment", label="75%"),
+            "HTTP 404 on media segment at 75%",
+        )
+
+
+class CatalogTests(unittest.TestCase):
+    def test_pages_stay_in_order_and_a_cycle_is_an_error(self) -> None:
+        pages = {
+            "https://video.example/a.json": feed(
+                [item("DJ_01_01"), item("DJ_01_02")],
+                next_url="https://video.example/b.json",
+                title="DJ4E",
+            ),
+            "https://video.example/b.json": feed([item("DJ_02_01")], title="ignored"),
+        }
+
+        def transport(url, headers, timeout):
+            self.assertEqual(headers[QA_HEADER], "1")
+            return response(pages[url], url=url)
+
+        catalog = load_catalog("https://video.example/a.json", timeout=5, transport=transport)
+        self.assertEqual([entry.identifier for entry in catalog.items], ["DJ_01_01", "DJ_01_02", "DJ_02_01"])
+        self.assertEqual(catalog.pages, 2)
+        self.assertEqual(catalog.title, "DJ4E")
+
+        def cycle(url, headers, timeout):
+            return response(feed([item("DJ_01_01")], next_url="https://video.example/a.json"), url=url)
+
+        with self.assertRaises(CatalogError) as raised:
+            load_catalog("https://video.example/a.json", timeout=5, transport=cycle)
+        self.assertIn("repeated", str(raised.exception))
+
+    def test_relative_next_url_is_resolved(self) -> None:
+        def transport(url, headers, timeout):
+            if url.endswith("/a.json"):
+                return response(feed([item("DJ_01_01")], next_url="b.json"), url=url)
+            return response(feed([item("DJ_01_02")]), url=url)
+
+        catalog = load_catalog("https://video.example/watch/a.json", timeout=5, transport=transport)
+        self.assertEqual([entry.identifier for entry in catalog.items], ["DJ_01_01", "DJ_01_02"])
+
+    def test_malformed_entries_are_kept_and_named(self) -> None:
+        document = feed(
+            [
+                item("DJ_01_01"),
+                "nope",
+                {"title": "Missing url"},
+                {"url": "not-a-url", "title": "Bad scheme", "id": "x"},
+                {"url": "https://video.tsugi.org/embed/DJ4E/DJ_02_01"},
+            ]
+        )
+
+        def transport(url, headers, timeout):
+            return response(document)
+
+        catalog = load_catalog("https://video.tsugi.org/watch/DJ4E/catalog.json", timeout=5, transport=transport)
+        self.assertEqual(catalog.items[1].problems, ["Item 2 is not an object"])
+        self.assertFalse(catalog.items[1].valid)
+        self.assertIn("missing a url", catalog.items[2].problems[0])
+        self.assertIn("not http", catalog.items[3].problems[0])
+        self.assertTrue(catalog.items[4].valid)
+        self.assertEqual(catalog.items[4].identifier, "DJ_02_01")
+        self.assertIn("Missing title", catalog.items[4].warnings)
+        self.assertIn("Missing id", catalog.items[4].warnings)
+
+    def test_bad_catalog_shapes(self) -> None:
+        def transport_for(document, status=200):
+            def transport(url, headers, timeout):
+                return response(document, status=status)
+
+            return transport
+
+        with self.assertRaises(CatalogError):
+            load_catalog("ftp://video.example/a.json", timeout=5, transport=transport_for(feed([])))
+        with self.assertRaises(CatalogError) as http_error:
+            load_catalog(
+                "https://video.example/a.json",
+                timeout=5,
+                transport=transport_for(feed([]), status=404),
+            )
+        self.assertIn("HTTP 404", str(http_error.exception))
+        with self.assertRaises(CatalogError) as json_error:
+            load_catalog(
+                "https://video.example/a.json",
+                timeout=5,
+                transport=lambda url, headers, timeout: response(b"not-json"),
+            )
+        self.assertIn("not valid JSON", str(json_error.exception))
+        with self.assertRaises(CatalogError):
+            load_catalog(
+                "https://video.example/a.json",
+                timeout=5,
+                transport=transport_for({"version": "nope", "title": "X", "items": []}),
+            )
+        with self.assertRaises(CatalogError):
+            load_catalog(
+                "https://video.example/a.json",
+                timeout=5,
+                transport=transport_for({"version": "https://jsonfeed.org/version/1.1", "title": "X"}),
+            )
+
+    def test_filter_duplicates_and_limit_keep_catalog_order(self) -> None:
+        document = feed(
+            [
+                item("DJ_01_01", "Intro"),
+                item("DJ_01_02", "Django models"),
+                item("DJ_01_01", "Intro again"),
+                "bad",
+                item("DJ_09_01", "Later"),
+            ]
+        )
+        catalog = load_catalog(
+            "https://video.tsugi.org/watch/DJ4E/catalog.json",
+            timeout=5,
+            transport=lambda url, headers, timeout: response(document),
+        )
+        plan = select_work(catalog, match="django", limit=None)
+        self.assertEqual([item.identifier for item in plan.items], ["DJ_01_02"])
+        plan = select_work(catalog, match=None, limit=None)
+        self.assertEqual(
+            [(item.identifier, item.action) for item in plan.items],
+            [
+                ("DJ_01_01", "test"),
+                ("DJ_01_02", "test"),
+                ("DJ_01_01", "duplicate"),
+                ("item-4", "invalid"),
+                ("DJ_09_01", "test"),
+            ],
+        )
+        limited = select_work(catalog, match=None, limit=1)
+        self.assertEqual([(item.identifier, item.action) for item in limited.items], [("DJ_01_01", "test")])
+        empty = select_work(catalog, match="zzzz", limit=None)
+        self.assertIn("No videos match", empty.message or "")
+        blank = load_catalog(
+            "https://video.tsugi.org/watch/DJ4E/catalog.json",
+            timeout=5,
+            transport=lambda url, headers, timeout: response(feed([])),
+        )
+        none = select_work(blank, match=None, limit=None)
+        self.assertIn("no videos", none.message or "")
+
+
+class PlanTests(unittest.TestCase):
+    def test_short_videos_drop_overlapping_seeks(self) -> None:
+        self.assertEqual([(point.label, point.play_to_end) for point in sample_points(2)], [("beginning", True)])
+        self.assertEqual([(point.label, point.play_to_end) for point in sample_points(4)], [("beginning", True)])
+        ten = sample_points(10)
+        self.assertEqual([point.label for point in ten], ["beginning", "50%"])
+        self.assertTrue(ten[-1].play_to_end)
+        self.assertAlmostEqual(ten[1].seconds, 5.0)
+        twenty = sample_points(20)
+        self.assertEqual([point.label for point in twenty], ["beginning", "25%", "50%", "75%"])
+        self.assertTrue(twenty[-1].play_to_end)
+        self.assertFalse(any(point.label == "5s before end" for point in twenty))
+        forty = sample_points(40)
+        self.assertEqual([point.label for point in forty], ["beginning", "25%", "50%", "75%", "5s before end"])
+        self.assertAlmostEqual(forty[-1].seconds, 35.0)
+        self.assertTrue(forty[-1].play_to_end)
+        self.assertFalse(forty[0].play_to_end)
+        long = sample_points(453.2)
+        self.assertEqual(len(long), 5)
+        self.assertAlmostEqual(long[1].seconds, 113.3, places=2)
+        self.assertAlmostEqual(long[-1].seconds, 448.2, places=2)
+        self.assertEqual(sample_points(0), [])
+        self.assertEqual(sample_points(float("inf")), [])
+        self.assertEqual(sample_points(float("nan")), [])
+
+    def test_captions_warn_unless_required_and_a_broken_track_fails(self) -> None:
+        missing_fail, missing_warn = judge_captions([], require=False)
+        self.assertEqual(missing_warn, ["Missing captions"])
+        self.assertEqual(missing_fail, [])
+        required_fail, required_warn = judge_captions([], require=True)
+        self.assertEqual(required_fail, ["Missing captions"])
+        self.assertEqual(required_warn, [])
+        good = CaptionTrack("captions", "en", "English", 2, 117, 0.0, 452.1)
+        self.assertEqual(judge_captions([good], require=False), ([], []))
+        early = CaptionTrack("captions", "en", "English", 0, 2, 0.0, 4.0)
+        self.assertEqual(judge_captions([early], require=False), ([], []))
+        self.assertIn("en, 117 cues", caption_summary([good]))
+        broken = [
+            CaptionTrack("captions", "en", "English", 3, 0, None, None),
+            CaptionTrack("captions", "es", "Spanish", 2, 0, None, None),
+            CaptionTrack("captions", "fr", "French", 1, 0, None, None),
+            CaptionTrack("captions", "de", "German", 2, 2, 5.0, 1.0),
+        ]
+        failures, warnings = judge_captions(broken, require=False)
+        self.assertEqual(warnings, [])
+        self.assertEqual(
+            failures,
+            [
+                "Caption track failed to load (en)",
+                "Caption track has no cues (es)",
+                "Caption track did not load (fr)",
+                "Caption cues have invalid timestamps (de)",
+            ],
+        )
+
+    def test_classification_and_summary(self) -> None:
+        self.assertEqual(classify([], []), "pass")
+        self.assertEqual(classify([], ["Missing captions"]), "warn")
+        self.assertEqual(classify(["Playback stalled at 0.0 seconds"], ["Slow startup"]), "fail")
+        self.assertEqual(format_clock(45), "45s")
+        self.assertEqual(format_clock(2052), "34m12s")
+        self.assertEqual(format_clock(3661), "1h01m01s")
+        results = [
+            VideoResult("DJ_03_02", "Three", "https://video.example/a", "warn", 1, warnings=["Missing captions"]),
+            VideoResult(
+                "DJ_07_03",
+                "Seven",
+                "https://user:pw@video.example/embed/DJ4E/DJ_07_03",
+                "fail",
+                2,
+                failures=["HTTP 404 on media segment at 75%"],
+            ),
+            VideoResult("DJ_01_01", "One", "https://video.example/c", "pass", 3),
+        ]
+        text = "\n".join(
+            summary_lines(title="DJ4E", results=results, elapsed=252, error=None, note=None)
+        )
+        self.assertIn("QA SUMMARY", text)
+        self.assertIn("Videos tested:", text)
+        self.assertIn("Passed:", text)
+        self.assertIn("WARN  DJ_03_02  Missing captions", text)
+        self.assertIn("FAIL  DJ_07_03  HTTP 404 on media segment at 75%", text)
+        self.assertNotIn("user:pw", text)
+        self.assertIn("https://video.example/embed/DJ4E/DJ_07_03", text)
+        self.assertEqual(exit_code(results=results, error=None, interrupted=False), 1)
+        self.assertEqual(exit_code(results=results[:1], error=None, interrupted=False), 0)
+        self.assertEqual(exit_code(results=[], error=None, interrupted=False), 1)
+        self.assertEqual(exit_code(results=[], error="Catalog request failed", interrupted=False), 2)
+        self.assertEqual(exit_code(results=results, error=None, interrupted=True), 130)
+
+    def test_interpreter_choice_does_not_need_playwright(self) -> None:
+        self.assertEqual(
+            interpreter_action(in_venv=False, importable=False, venv_exists=True, already_reexec=False),
+            "reexec",
+        )
+        self.assertEqual(
+            interpreter_action(in_venv=True, importable=True, venv_exists=True, already_reexec=True),
+            "use",
+        )
+        self.assertEqual(
+            interpreter_action(in_venv=True, importable=False, venv_exists=True, already_reexec=True),
+            "missing",
+        )
+        self.assertEqual(
+            interpreter_action(in_venv=False, importable=True, venv_exists=False, already_reexec=False),
+            "use",
+        )
+        self.assertEqual(
+            interpreter_action(in_venv=False, importable=False, venv_exists=False, already_reexec=False),
+            "missing",
+        )
+
+    def test_debug_implies_verbose(self) -> None:
+        from argparse import Namespace
+
+        built = QaConfig.from_args(
+            Namespace(
+                catalog="https://video.example/a.json",
+                verbose=False,
+                debug=True,
+                headed=False,
+                quick=False,
+                full=False,
+                limit=None,
+                match="  DJ_01  ",
+                require_captions=False,
+                report=None,
+                timeout=15,
+                artifacts="qa-results",
+            )
+        )
+        self.assertTrue(built.debug)
+        self.assertTrue(built.verbose)
+        self.assertEqual(built.match, "DJ_01")
+        self.assertEqual(built.mode, "default")
+
+
+class RunTests(unittest.TestCase):
+    def test_exit_codes_and_incremental_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "qa.json"
+
+            def transport(url, headers, timeout):
+                return response(
+                    feed(
+                        [
+                            item("DJ_01_01", "One"),
+                            item("DJ_01_02", "Two"),
+                        ]
+                    )
+                )
+
+            calls = []
+
+            class Session:
+                version = "Chrome 1.2.3"
+
+                def __init__(self) -> None:
+                    self.closed = False
+
+                def test_video(self, item, clock):
+                    calls.append(item.identifier)
+                    if item.identifier == "DJ_01_02":
+                        raise KeyboardInterrupt
+                    return VideoResult(item.identifier, item.title, item.url, "pass", 1.25, index=item.index)
+
+                def close(self) -> None:
+                    self.closed = True
+
+            session = Session()
+            code = run(
+                config(report=str(report_path), verbose=True),
+                transport=transport,
+                browser_factory=lambda _config, _origins: session,
+            )
+            self.assertEqual(code, 130)
+            self.assertTrue(session.closed)
+            self.assertEqual(calls, ["DJ_01_01", "DJ_01_02"])
+            saved = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertTrue(saved["interrupted"])
+            self.assertIsNotNone(saved["finished_at"])
+            self.assertEqual(saved["results"][0]["status"], "pass")
+            self.assertEqual(saved["configuration"]["qa_header"]["name"], QA_HEADER)
+            self.assertEqual(saved["summary"]["passed"], 1)
+            self.assertEqual(saved["browser"]["version"], "Chrome 1.2.3")
+
+            def fail_then_pass(item, clock):
+                if item.identifier == "DJ_01_01":
+                    return VideoResult(
+                        item.identifier,
+                        item.title,
+                        item.url,
+                        "fail",
+                        0.4,
+                        failures=["Playback stalled at 0.0 seconds"],
+                    )
+                return VideoResult(item.identifier, item.title, item.url, "warn", 0.4, warnings=["Slow startup"])
+
+            class Both:
+                version = "Chrome 1.2.3"
+
+                def test_video(self, item, clock):
+                    return fail_then_pass(item, clock)
+
+                def close(self) -> None:
+                    return None
+
+            code = run(config(), transport=transport, browser_factory=lambda *_args: Both())
+            self.assertEqual(code, 1)
+
+            code = run(
+                config(match="zzzz"),
+                transport=transport,
+                browser_factory=lambda *_args: (_ for _ in ()).throw(AssertionError("browser should stay closed")),
+            )
+            self.assertEqual(code, 1)
+
+    def test_catalog_errors_do_not_open_a_browser(self) -> None:
+        opened = []
+
+        def transport(url, headers, timeout):
+            return response(b"{", status=200)
+
+        code = run(
+            config("https://video.example/missing.json"),
+            transport=transport,
+            browser_factory=lambda *_args: opened.append(True),
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(opened, [])
+
+    def test_a_bad_entry_is_a_failure_without_a_browser(self) -> None:
+        def transport(url, headers, timeout):
+            return response(feed(["nope"]))
+
+        code = run(
+            config(),
+            transport=transport,
+            browser_factory=lambda *_args: (_ for _ in ()).throw(AssertionError("no browser")),
+        )
+        self.assertEqual(code, 1)
+
+    def test_startup_does_not_import_playwright(self) -> None:
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; import tvutil.cli; import tvutil.qa; import tvutil.qa_browser; "
+                "raise SystemExit(0 if 'playwright' not in sys.modules else 1)",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+
+
+class CliTests(unittest.TestCase):
+    def test_help_lists_qa_and_quick_full_conflict(self) -> None:
+        help_result = subprocess.run([str(TV), "help"], capture_output=True, text=True)
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn("qa", help_result.stdout)
+        conflict = subprocess.run(
+            [str(TV), "qa", "--quick", "--full", "https://video.example/catalog.json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("not allowed", conflict.stderr)
+        rejected = subprocess.run([str(TV), "qa", "ftp://video.example/catalog.json"], capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("http", (rejected.stdout + rejected.stderr).lower())
+        limited = subprocess.run(
+            [str(TV), "qa", "--limit", "0", "https://video.example/catalog.json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(limited.returncode, 2)
+
+    def test_installer_does_not_download_browsers(self) -> None:
+        script = (ROOT / "bin" / "install-qa.sh").read_text(encoding="utf-8")
+        self.assertNotIn("playwright install", script)
+        self.assertIn("qa-venv", script)
+        requirements = (ROOT / "requirements-qa.txt").read_text(encoding="utf-8")
+        self.assertIn("playwright", requirements)
+        checked = subprocess.run(["bash", "-n", str(ROOT / "bin" / "install-qa.sh")], capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+
+def _qa_ready() -> bool:
+    if not VENV_PYTHON.is_file():
+        return False
+    if not Path("/Applications/Google Chrome.app").is_dir() and shutil.which("google-chrome") is None:
+        return False
+    probe = subprocess.run([str(VENV_PYTHON), "-c", "import playwright"], capture_output=True)
+    return probe.returncode == 0
+
+
+@unittest.skipUnless(_qa_ready() and shutil.which("ffmpeg"), "QA venv, Chrome, or ffmpeg is not installed")
+class BrowserIntegrationTests(unittest.TestCase):
+    def test_local_page_plays_and_tags_only_the_video_origin(self) -> None:
+        ffmpeg = subprocess.run(["ffmpeg", "-version"], capture_output=True)
+        if ffmpeg.returncode != 0:
+            self.skipTest("ffmpeg is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "clip.mp4"
+            made = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=160x120:rate=30:duration=8",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=44100:duration=8",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-shortest",
+                    "-movflags",
+                    "+faststart",
+                    str(clip),
+                ],
+                capture_output=True,
+            )
+            self.assertEqual(made.returncode, 0, made.stderr.decode())
+            vtt = folder / "clip.vtt"
+            vtt.write_text(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello from the test\n\n"
+                "00:00:02.000 --> 00:00:04.000\nSecond cue\n",
+                encoding="utf-8",
+            )
+            media = _Server()
+            other = _Server()
+            media.start()
+            other.start()
+            try:
+                page = f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>Clip</title></head>
+<body>
+<video id="video" width="160" height="120" controls playsinline preload="auto" crossorigin="anonymous">
+  <source src="/clip.mp4" type="video/mp4">
+  <track kind="captions" src="/clip.vtt" srclang="en" label="English" default>
+</video>
+<div id="play-error"></div>
+<script src="http://127.0.0.1:{other.port}/analytics.js"></script>
+</body></html>
+"""
+                catalog = {
+                    "version": "https://jsonfeed.org/version/1.1",
+                    "title": "Local",
+                    "items": [
+                        {
+                            "id": f"http://127.0.0.1:{media.port}/embed/clip",
+                            "url": f"http://127.0.0.1:{media.port}/embed/clip",
+                            "title": "Local clip",
+                            "content_text": "",
+                        }
+                    ],
+                }
+                media.routes = {
+                    "/catalog.json": ("application/feed+json", json.dumps(catalog).encode()),
+                    "/embed/clip": ("text/html; charset=utf-8", page.encode()),
+                    "/clip.mp4": ("video/mp4", clip.read_bytes()),
+                    "/clip.vtt": ("text/vtt", vtt.read_bytes()),
+                }
+                other.routes = {"/analytics.js": ("text/javascript", b"")}
+                report = folder / "qa.json"
+                artifacts = folder / "artifacts"
+                result = subprocess.run(
+                    [
+                        str(TV),
+                        "qa",
+                        f"http://127.0.0.1:{media.port}/catalog.json",
+                        "--quick",
+                        "--debug",
+                        "--timeout",
+                        "20",
+                        "--report",
+                        str(report),
+                        "--artifacts",
+                        str(artifacts),
+                    ],
+                    cwd=folder,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+            finally:
+                media.stop()
+                other.stop()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS", result.stdout)
+            self.assertIn("clip", result.stdout)
+            self.assertIn(QA_HEADER, result.stdout)
+            saved = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(saved["results"][0]["status"], "pass")
+            self.assertGreater(saved["results"][0]["duration"], 1)
+            self.assertEqual(saved["results"][0]["captions"][0]["language"], "en")
+            self.assertGreaterEqual(saved["results"][0]["captions"][0]["cues"], 2)
+            media_hits = [hit for hit in media.seen if hit[0].split("?", 1)[0] != "/favicon.ico"]
+            self.assertTrue(media_hits)
+            for path, header in media_hits:
+                self.assertEqual(header, "1", path)
+            self.assertTrue(other.seen, "the other origin was never requested")
+            for _path, header in other.seen:
+                self.assertNotEqual(header, "1")
+
+
+class _Server:
+    def __init__(self) -> None:
+        self.routes: dict[str, tuple[str, bytes]] = {}
+        self.seen: list[tuple[str, str | None]] = []
+        handler = self._handler()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def _handler(self):
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:  # noqa: N802
+                self._serve(head=False)
+
+            def do_HEAD(self) -> None:  # noqa: N802
+                self._serve(head=True)
+
+            def _serve(self, *, head: bool) -> None:
+                path = self.path.split("?", 1)[0]
+                server.seen.append((path, self.headers.get(QA_HEADER)))
+                route = server.routes.get(path)
+                if route is None:
+                    body = b"missing"
+                    self.send_response(404)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    if not head:
+                        self.wfile.write(body)
+                    return
+                content_type, data = route
+                status, start, end, chunk = _range(data, self.headers.get("Range"))
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(chunk)))
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                self.end_headers()
+                if not head and chunk:
+                    self.wfile.write(chunk)
+
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+        return Handler
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.httpd.shutdown()
+        self.thread.join(timeout=5)
+        self.httpd.server_close()
+
+
+def _range(data: bytes, header: str | None) -> tuple[int, int, int, bytes]:
+    if not header or not header.startswith("bytes="):
+        end = max(0, len(data) - 1)
+        return 200, 0, end, data
+    spec = header.split("=", 1)[1].split(",", 1)[0].strip()
+    start_text, _, end_text = spec.partition("-")
+    if start_text == "":
+        length = int(end_text or "0")
+        start = max(0, len(data) - length)
+        end = len(data) - 1
+    else:
+        start = int(start_text)
+        end = int(end_text) if end_text else len(data) - 1
+    end = min(end, len(data) - 1)
+    if start >= len(data) or start > end:
+        return 416, 0, 0, b""
+    return 206, start, end, data[start : end + 1]
+
+
+if __name__ == "__main__":
+    unittest.main()

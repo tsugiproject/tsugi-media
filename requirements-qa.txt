@@ -1,0 +1,4 @@
+# Optional. bin/install-qa.sh installs this into ~/.tsugi-media/qa-venv.
+# The other tv commands do not import it, and the installer does not
+# download Playwright's browser engines.
+playwright>=1.49

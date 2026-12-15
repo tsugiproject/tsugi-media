@@ -4,6 +4,8 @@ Tools for one folder that you upload into [Tsugi Video](https://github.com/csev/
 
 `media-util` (`~/htdocs/media-util`) stays the toolchain for a full course: lessons, playlists, and hosting ids. Use this repo when the folder itself is the collection.
 
+`tv qa` is separate from that folder. It opens a published catalog in Google Chrome and reports which videos actually play. It does not read `MEDIA_ROOT`, `media.env`, or `media.yaml`.
+
 ```
 SX64-2026-Fall-Media/
   media.env          # source this; puts tv on PATH and sets MEDIA_ROOT
@@ -27,6 +29,14 @@ bin/install-macos.sh
 Re-run it whenever you like. It installs `ffmpeg`, `whisper-cpp`, and `llama.cpp` with Homebrew when those commands are missing, downloads `~/models/ggml-medium.bin` and `~/models/Qwen3-4B-Q4_K_M.gguf` when those files are missing, and links `tv` into `~/bin`. Python 3.9+ has to already be on `PATH`. `check`, `init`, and `meta` use only the standard library. `ffprobe` fills in duration.
 
 `WHISPER_MODEL` or `MODEL` overrides the Whisper model. `WHISPER` overrides `whisper-cli`. `LLAMA_MODEL` overrides the Qwen file. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset.
+
+Browser QA is optional and stays out of that install:
+
+```bash
+bin/install-qa.sh
+```
+
+Re-run it whenever you like. It creates `~/.tsugi-media/qa-venv`, installs the Python Playwright package from `requirements-qa.txt`, and leaves that environment in place when it is already there. It does not download Playwright's browsers. `tv qa` uses the Google Chrome already installed on the machine, which is what exercises H.264 and AAC the way a student browser does. `tv qa` switches to that virtual environment on its own. The other commands do not import Playwright and keep working if this step was skipped.
 
 Each collection has a `media.env`. Source it from that folder (or a folder inside it). It puts `tv` on `PATH` and sets `MEDIA_ROOT` to the collection, so the commands use that folder:
 
@@ -62,6 +72,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv describe --apply --force` | Replace `title_ai`, `description_ai`, and `tags_ai` when they are already set. |
 | `tv all` | Run init, meta, captions, and describe. Dry run. |
 | `tv all --apply` | Write the catalog, transcribe videos that have no captions, and draft titles. |
+| `tv qa URL` | Play each video in a published JSON catalog. No local folder. |
 
 `init` builds `logical_key` the same way Tsugi Video does when the key is blank: drop the suffix, turn every other non-letter and non-number into `_`. `lesson-01/hello.mp4` becomes `lesson_01_hello`. Change the key in `media.yaml` when you want a shorter public id such as `DJF26_12`.
 
@@ -106,6 +117,86 @@ llama-cli \
 ```
 
 `tv describe` uses those flags. It passes the prompt with `-f` instead of `-p`, and adds `--no-display-prompt`, `--simple-io`, and `--reasoning off`. Qwen3 otherwise spends the `-n` token budget thinking, the JSON is cut off, and the chat UI never comes back to the tool. `LLAMA` overrides the `llama-cli` binary. `LLAMA_CTX` and `LLAMA_PREDICT` override `-c` and `-n`. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset.
+
+## QA
+
+`tv qa` fetches a public JSON Feed catalog and plays each item's `url` in Chrome. The URL is used as published. The command does not build an embed link from a collection name or a logical key.
+
+```bash
+tv qa https://video.tsugi.org/watch/DJ4E/catalog.json
+tv qa https://video.tsugi.org/watch/DJ4E/catalog.json --limit 1 --headed --debug
+tv qa https://video.tsugi.org/watch/DJ4E/catalog.json --match DJ_01 --quick
+tv qa https://video.tsugi.org/watch/DJ4E/catalog.json --report qa.json
+```
+
+Run it from any directory. A catalog `next_url` is followed until it repeats. Duplicate item URLs are reported and not played twice. An empty catalog, a catalog that does not match `--match`, or an entry with no playable URL is a failure. It is not a silent success.
+
+The default plays about three seconds at the beginning, 25%, 50%, 75%, and five seconds before the end, then lets the last position run to the ended event. Positions that would overlap on a short video are dropped. `--quick` stops after the opening three seconds. `--full` plays each video straight through at normal speed. The per-operation `--timeout` (default 15 seconds) is how long playback may sit still before it counts as a stall. It is not a cap on the length of a `--full` video. `--quick` and `--full` cannot be combined. `--debug` turns `--verbose` on.
+
+A missing caption is a warning, the same way `tv check` treats it. `--require-captions` makes that a failure. A caption track that the page advertises, and that then fails to load or has no cues, is a failure either way. The check does not require a cue to be on screen during a sample.
+
+Verbose output is a timeline for the video being played:
+
+```
+[1/8] DJ_01_01
+  DJ 01.01 Django for Everybody
+  https://video.tsugi.org/embed/DJ4E/DJ_01_01
+
+     0.000  Opening embed page
+     0.218  HTTP 200
+     0.312  Found video#video
+     0.681  Metadata loaded
+            Duration 453.2 seconds
+            Dimensions 1280x720
+            Captions en, 117 cues (0.000-452.100)
+     0.714  Starting playback
+     1.231  First frame presented
+     4.242  Playback advanced 3.01s, 90 frames
+
+  PASS 19.98s
+```
+
+`--debug` adds each request, the response status, console messages, media events, and the player state when an operation times out. Query parameters that look like tokens are redacted. Cookies are not printed.
+
+On a failure the browser stays on that video long enough to save a screenshot and a log under `qa-results/`. One video failing does not stop the rest. Ctrl-C closes the browser and prints the summary of whatever finished. Exit status is 130.
+
+The summary is printed when the run finishes:
+
+```
+============================================================
+QA SUMMARY
+============================================================
+
+Collection:       DJ4E
+Videos tested:    8
+Passed:           6
+Warnings:         1
+Failed:           1
+Elapsed:          4m12s
+
+WARN  DJ_03_02  Missing captions
+
+FAIL  DJ_07_03  HTTP 404 on media segment at 75%
+      https://video.tsugi.org/embed/DJ4E/DJ_07_03
+
+============================================================
+```
+
+Exit status is 0 when every tested video passed or only warned, 1 when a video or a catalog entry failed, 2 when the catalog, the virtual environment, or Chrome could not be used.
+
+`--report qa.json` rewrites that file after each video, so an interrupted run keeps the rows that finished. `finished_at` is empty until the run ends.
+
+The catalog document is fetched with Python. That request sends `User-Agent: tsugi-media qa` because Cloudflare rejects urllib's default agent. The browser window is not given a different user agent.
+
+Every request `tv qa` sends to the catalog's origin, including the catalog fetch, the embed page, HLS playlists, media segments, captions, and the view-count POST, includes:
+
+```
+X-Tsugi-Media-QA: 1
+```
+
+Requests to any other origin do not. The Tsugi Video server can use the header to keep automated QA out of view counts. The browser's user agent is left alone, and the page's own player is the thing that plays the video.
+
+If `tv qa` says Playwright is missing, run `bin/install-qa.sh`. If it says Chrome did not launch, install Google Chrome. Do not run `playwright install`. That downloads browser engines this command is not using. A video that reaches metadata and then reports a decode error or `0x0` dimensions is a codec problem in that browser. A `HTTP 404 on media segment` is a missing file. A stall at `0.0 seconds` with no media response is the player never starting. The log next to the screenshot has the request list.
 
 ## This folder
 
