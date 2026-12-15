@@ -50,6 +50,7 @@ from tvutil.qa import (
     problem_message,
     redact_url,
     run,
+    _print_result,
     sample_points,
     select_work,
     summary_lines,
@@ -517,6 +518,28 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(merged["bytes"]["segment"]["MISS"], 901084 * 2)
         self.assertIsNone(VideoResult("x", "t", "https://video.example/c", "pass", 1).as_dict()["cache"])
         self.assertEqual(results[0].as_dict()["cache"]["by_kind"]["caption"]["HIT"], 1)
+
+    def test_per_video_cache_line_is_verbose_only(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        result = VideoResult(
+            "DJ_01_01",
+            "One",
+            "https://video.example/a",
+            "pass",
+            1.25,
+            cache={"by_kind": {"segment": {"HIT": 2}}, "observed": 2},
+        )
+        quiet = io.StringIO()
+        with redirect_stdout(quiet):
+            _print_result(result)
+        self.assertNotIn("Cache", quiet.getvalue())
+        self.assertIn("PASS 1.25s", quiet.getvalue())
+        loud = io.StringIO()
+        with redirect_stdout(loud):
+            _print_result(result, verbose=True)
+        self.assertIn("Cache  segment 2 hit", loud.getvalue())
 
 
 class RunTests(unittest.TestCase):

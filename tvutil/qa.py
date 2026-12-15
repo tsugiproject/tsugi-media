@@ -374,7 +374,7 @@ def run(
                 result.elapsed = clock.elapsed()
             results.append(result)
             report.results = results
-            _print_result(result)
+            _print_result(result, verbose=config.verbose)
             report.write(started, final=False)
     except KeyboardInterrupt:
         interrupted = True
@@ -1266,16 +1266,17 @@ def complain(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
 
 
-def _print_result(result: VideoResult) -> None:
+def _print_result(result: VideoResult, *, verbose: bool = False) -> None:
     label = result.status.upper()
     message = ""
     if result.failures:
         message = f"  {result.failures[0]}"
     elif result.warnings:
         message = f"  {result.warnings[0]}"
-    cache_line = format_cache_line(result.cache)
-    if cache_line:
-        emit(f"  {cache_line}")
+    if verbose:
+        cache_line = format_cache_line(result.cache)
+        if cache_line:
+            emit(f"  {cache_line}")
     emit(f"  {label} {result.elapsed:.2f}s{message}")
     if result.screenshot:
         emit(f"      {result.screenshot}")
