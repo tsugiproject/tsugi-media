@@ -153,10 +153,13 @@ Verbose output is a timeline for the video being played:
      1.231  First frame presented
      4.242  Playback advanced 3.01s, 90 frames
 
+  Cache  playlist 2 hit (age 43m) · segment 18 hit, 1 miss (95% hit, age 0s-12s, 880KB missed) · caption 1 hit (age 43m)
   PASS 19.98s
 ```
 
-`--debug` adds each request, the response status, console messages, media events, and the player state when an operation times out. Query parameters that look like tokens are redacted. Cookies are not printed.
+`--debug` adds each request, the response status, the Cloudflare cache status when the response has one, console messages, media events, and the player state when an operation times out. Query parameters that look like tokens are redacted. Cookies are not printed.
+
+Cloudflare sends `CF-Cache-Status` on responses from the video origin. `tv qa` totals it for playlists, segments, initialization segments, and captions, and also for scripts or stylesheets when those were actually cached. `HIT`, `STALE`, `REVALIDATED`, and `UPDATING` were served from the edge. `MISS` and `EXPIRED` were fetched from the origin. `Age` is how long Cloudflare has held a hit. Byte totals come from `Content-Length` and only cover responses that sent one, so an HTTP/2 response with no length is counted in the hit or miss total and left out of the bytes. A miss is not a playback failure. The embed page is usually `DYNAMIC`, and responses that are only `DYNAMIC` or `BYPASS` are left off the line. If the header is missing, the line says so instead of calling it a miss. The same counts are stored on each video as `cache`, and totaled in `summary.cache`, when `--report` is set.
 
 On a failure the browser stays on that video long enough to save a screenshot and a log under `qa-results/`. One video failing does not stop the rest. Ctrl-C closes the browser and prints the summary of whatever finished. Exit status is 130.
 
@@ -173,6 +176,9 @@ Passed:           6
 Warnings:         1
 Failed:           1
 Elapsed:          4m12s
+Cache:            playlist 16 hit (age 40m-44m)
+                  segment 640 hit, 12 miss (98% hit, age 0s-2h, 9.4MB missed)
+                  caption 8 hit (age 40m)
 
 WARN  DJ_03_02  Missing captions
 

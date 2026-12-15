@@ -24,11 +24,17 @@ from tvutil.qa import (
     FetchResponse,
     QaConfig,
     VideoResult,
+    aggregate_cache,
     apply_qa_header,
+    cache_annotation,
+    cache_kind,
+    cache_summary_rows,
     caption_summary,
     catalog_headers,
     classify,
     exit_code,
+    format_bytes,
+    format_cache_line,
     format_clock,
     interpreter_action,
     is_abort,
@@ -36,6 +42,10 @@ from tvutil.qa import (
     judge_captions,
     load_catalog,
     media_kind,
+    normalize_cache_status,
+    note_cache,
+    parse_age,
+    parse_content_length,
     origin_of,
     problem_message,
     redact_url,
@@ -392,6 +402,7 @@ class PlanTests(unittest.TestCase):
         self.assertIn("WARN  DJ_03_02  Missing captions", text)
         self.assertIn("FAIL  DJ_07_03  HTTP 404 on media segment at 75%", text)
         self.assertNotIn("user:pw", text)
+        self.assertNotIn("Cache:", text)
         self.assertIn("https://video.example/embed/DJ4E/DJ_07_03", text)
         self.assertEqual(exit_code(results=results, error=None, interrupted=False), 1)
         self.assertEqual(exit_code(results=results[:1], error=None, interrupted=False), 0)
@@ -444,6 +455,68 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(built.verbose)
         self.assertEqual(built.match, "DJ_01")
         self.assertEqual(built.mode, "default")
+
+
+class CacheTests(unittest.TestCase):
+    def test_cloudflare_status_is_counted_by_kind(self) -> None:
+        self.assertEqual(normalize_cache_status(" hit "), "HIT")
+        self.assertIsNone(normalize_cache_status("nope status"))
+        self.assertEqual(parse_age("2626"), 2626)
+        self.assertIsNone(parse_age("12.5"))
+        self.assertEqual(parse_content_length("901084"), 901084)
+        self.assertEqual(cache_kind("https://video.tsugi.org/a/index.m3u8", "xhr"), "playlist")
+        self.assertEqual(cache_kind("https://video.tsugi.org/a/segment00000.ts", "fetch"), "segment")
+        self.assertEqual(cache_kind("https://video.tsugi.org/embed/DJ4E/DJ_01_01", "document"), "page")
+        self.assertEqual(cache_annotation("HIT", 12), " HIT age=12s")
+        self.assertEqual(cache_annotation("MISS", 0), " MISS")
+        self.assertEqual(cache_annotation(None, None), "")
+
+        cache: dict = {}
+        note_cache(cache, kind="playlist", status="HIT", age=2626, size=400)
+        note_cache(cache, kind="playlist", status="HIT", age=2610, size=800)
+        note_cache(cache, kind="segment", status="HIT", age=0, size=900000)
+        note_cache(cache, kind="segment", status="MISS", age=None, size=901084)
+        note_cache(cache, kind="caption", status="HIT", age=100, size=2000)
+        note_cache(cache, kind="page", status="DYNAMIC", age=None, size=12000)
+        note_cache(cache, kind="script", status="HIT", age=50, size=3000)
+        note_cache(cache, kind="segment", status=None)
+
+        self.assertEqual(cache["by_kind"]["segment"], {"HIT": 1, "MISS": 1})
+        self.assertEqual(cache["age"]["playlist"], {"min": 2610, "max": 2626})
+        self.assertEqual(cache["bytes"]["segment"]["MISS"], 901084)
+        self.assertEqual(cache["observed"], 7)
+        self.assertEqual(cache["unmarked"], 1)
+        self.assertEqual(
+            format_cache_line(cache),
+            "Cache  playlist 2 hit (age 43m30s-43m46s) · "
+            "segment 1 hit, 1 miss (50% hit, age 0s, 880KB missed) · "
+            "caption 1 hit (age 1m40s) · "
+            "script 1 hit (age 50s)",
+        )
+        self.assertNotIn("page", format_cache_line(cache) or "")
+        self.assertEqual(format_bytes(901084), "880KB")
+
+        cold: dict = {}
+        note_cache(cold, kind="page", status=None)
+        note_cache(cold, kind="segment", status=None)
+        self.assertEqual(
+            format_cache_line(cold),
+            "Cache  CF-Cache-Status was not on 2 responses",
+        )
+
+        results = [
+            VideoResult("DJ_01_01", "One", "https://video.example/a", "pass", 1, cache=cache),
+            VideoResult("DJ_01_02", "Two", "https://video.example/b", "pass", 1, cache=cache),
+        ]
+        rows = cache_summary_rows(results)
+        self.assertEqual(rows[0], "playlist 4 hit (age 43m30s-43m46s)")
+        self.assertIn("2 miss (50% hit", rows[1])
+        text = "\n".join(summary_lines(title="DJ4E", results=results, elapsed=10, error=None, note=None))
+        self.assertIn("Cache:            playlist 4 hit", text)
+        merged = aggregate_cache(results)
+        self.assertEqual(merged["bytes"]["segment"]["MISS"], 901084 * 2)
+        self.assertIsNone(VideoResult("x", "t", "https://video.example/c", "pass", 1).as_dict()["cache"])
+        self.assertEqual(results[0].as_dict()["cache"]["by_kind"]["caption"]["HIT"], 1)
 
 
 class RunTests(unittest.TestCase):

@@ -199,6 +199,7 @@ class VideoResult:
     warnings: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
     network_errors: list[dict[str, Any]] = field(default_factory=list)
+    cache: dict[str, Any] = field(default_factory=dict)
     screenshot: str | None = None
     log_path: str | None = None
 
@@ -223,6 +224,7 @@ class VideoResult:
             "warnings": list(self.warnings),
             "failures": list(self.failures),
             "network_errors": self.network_errors,
+            "cache": self.cache or None,
             "artifacts": {"screenshot": self.screenshot, "log": self.log_path},
         }
 
@@ -883,6 +885,248 @@ def format_clock(seconds: float) -> str:
     return f"{hours}h{minutes:02d}m{secs:02d}s"
 
 
+# Cloudflare's CF-Cache-Status. Hits were served from the edge. Origin fetches
+# were not. DYNAMIC and BYPASS never consulted the cache, so they stay out of
+# the hit rate.
+_CACHE_HITS = {"HIT", "STALE", "REVALIDATED", "UPDATING"}
+_CACHE_ORIGIN = {"MISS", "EXPIRED"}
+_CACHE_STATUS_ORDER = (
+    "HIT",
+    "MISS",
+    "EXPIRED",
+    "STALE",
+    "REVALIDATED",
+    "UPDATING",
+    "BYPASS",
+    "DYNAMIC",
+)
+_CACHE_KIND_ORDER = ("playlist", "segment", "init", "caption", "script", "page")
+_CACHE_QUIET_KINDS = {"page", "script", "stylesheet", "image", "font", "xhr", "fetch", "other"}
+_CACHE_QUIET_STATUSES = {"DYNAMIC", "BYPASS"}
+
+
+def normalize_cache_status(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    if not text or len(text) > 24:
+        return None
+    if not all(ch.isalnum() or ch in "-_" for ch in text):
+        return None
+    return text
+
+
+def parse_age(value: str | None) -> int | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text.isdigit():
+        return None
+    number = int(text)
+    if number > 10 * 365 * 24 * 3600:
+        return None
+    return number
+
+
+def parse_content_length(value: str | None) -> int | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text.isdigit():
+        return None
+    return int(text)
+
+
+def cache_kind(url: str, resource_type: str = "") -> str:
+    kind = media_kind(url)
+    if kind:
+        return kind
+    name = (resource_type or "").lower()
+    if name in {"document"}:
+        return "page"
+    if name in {"stylesheet", "script", "image", "font", "media", "fetch", "xhr"}:
+        return name
+    return "other"
+
+
+def cache_annotation(status: str | None, age: int | None) -> str:
+    """Suffix for a debug request line. Empty when Cloudflare sent no status."""
+    normalized = normalize_cache_status(status)
+    if not normalized:
+        return ""
+    text = f" {normalized}"
+    if age is not None and normalized in _CACHE_HITS:
+        text += f" age={age}s"
+    return text
+
+
+def note_cache(
+    cache: dict[str, Any],
+    *,
+    kind: str,
+    status: str | None,
+    age: int | None = None,
+    size: int | None = None,
+) -> None:
+    """Record one same-origin response. status is None when the header is absent."""
+    cache.setdefault("by_kind", {})
+    cache.setdefault("age", {})
+    cache.setdefault("bytes", {})
+    cache.setdefault("observed", 0)
+    cache.setdefault("unmarked", 0)
+    if not status:
+        cache["unmarked"] += 1
+        return
+    cache["observed"] += 1
+    counts = cache["by_kind"].setdefault(kind or "other", {})
+    counts[status] = counts.get(status, 0) + 1
+    if age is not None and status in _CACHE_HITS:
+        ages = cache["age"].setdefault(kind or "other", {})
+        ages["min"] = age if "min" not in ages else min(ages["min"], age)
+        ages["max"] = age if "max" not in ages else max(ages["max"], age)
+    if size is not None and size >= 0:
+        sizes = cache["bytes"].setdefault(kind or "other", {})
+        sizes[status] = sizes.get(status, 0) + size
+
+
+def aggregate_cache(results: list[VideoResult]) -> dict[str, Any]:
+    total: dict[str, Any] = {"by_kind": {}, "age": {}, "bytes": {}, "observed": 0, "unmarked": 0}
+    for result in results:
+        part = result.cache
+        if not part:
+            continue
+        total["observed"] += int(part.get("observed") or 0)
+        total["unmarked"] += int(part.get("unmarked") or 0)
+        for kind, counts in (part.get("by_kind") or {}).items():
+            bucket = total["by_kind"].setdefault(kind, {})
+            for status, count in counts.items():
+                bucket[status] = bucket.get(status, 0) + int(count)
+        for kind, ages in (part.get("age") or {}).items():
+            dest = total["age"].setdefault(kind, {})
+            if "min" in ages:
+                dest["min"] = ages["min"] if "min" not in dest else min(dest["min"], ages["min"])
+            if "max" in ages:
+                dest["max"] = ages["max"] if "max" not in dest else max(dest["max"], ages["max"])
+        for kind, sizes in (part.get("bytes") or {}).items():
+            dest = total["bytes"].setdefault(kind, {})
+            for status, size in sizes.items():
+                dest[status] = dest.get(status, 0) + int(size)
+    return total
+
+
+def format_cache_line(cache: dict[str, Any] | None) -> str | None:
+    rows = cache_detail_rows(cache)
+    if not rows:
+        return None
+    if len(rows) == 1 and rows[0].startswith("CF-Cache-Status"):
+        return f"Cache  {rows[0]}"
+    return "Cache  " + " · ".join(rows)
+
+
+def cache_summary_rows(results: list[VideoResult]) -> list[str]:
+    return cache_detail_rows(aggregate_cache(results))
+
+
+def cache_detail_rows(cache: dict[str, Any] | None) -> list[str]:
+    if not cache:
+        return []
+    by_kind = cache.get("by_kind") or {}
+    visible = []
+    for kind in _ordered_kinds(by_kind):
+        counts = by_kind[kind]
+        if _quiet_kind(kind, counts):
+            continue
+        visible.append(_format_cache_kind(kind, counts, (cache.get("age") or {}).get(kind), (cache.get("bytes") or {}).get(kind)))
+    if visible:
+        return visible
+    unmarked = int(cache.get("unmarked") or 0)
+    if unmarked:
+        noun = "response" if unmarked == 1 else "responses"
+        return [f"CF-Cache-Status was not on {unmarked} {noun}"]
+    return []
+
+
+def _summary_cache(results: list[VideoResult]) -> dict[str, Any] | None:
+    merged = aggregate_cache(results)
+    if not merged["observed"] and not merged["unmarked"] and not merged["by_kind"]:
+        return None
+    return merged
+
+
+def _ordered_kinds(by_kind: dict[str, Any]) -> list[str]:
+    ordered = [kind for kind in _CACHE_KIND_ORDER if kind in by_kind]
+    ordered.extend(sorted(kind for kind in by_kind if kind not in _CACHE_KIND_ORDER))
+    return ordered
+
+
+def _quiet_kind(kind: str, counts: dict[str, int]) -> bool:
+    if kind not in _CACHE_QUIET_KINDS:
+        return False
+    return all(status in _CACHE_QUIET_STATUSES or not count for status, count in counts.items())
+
+
+def _format_cache_kind(
+    kind: str,
+    counts: dict[str, int],
+    age: dict[str, int] | None,
+    sizes: dict[str, int] | None,
+) -> str:
+    pieces = []
+    seen: set[str] = set()
+    for status in _CACHE_STATUS_ORDER:
+        count = int(counts.get(status) or 0)
+        if count:
+            pieces.append(f"{count} {status.lower()}")
+            seen.add(status)
+    for status in sorted(counts):
+        if status in seen:
+            continue
+        count = int(counts.get(status) or 0)
+        if count:
+            pieces.append(f"{count} {status.lower()}")
+    notes = []
+    cached = sum(int(counts.get(status) or 0) for status in _CACHE_HITS)
+    origin = sum(int(counts.get(status) or 0) for status in _CACHE_ORIGIN)
+    if cached + origin > 0 and origin > 0:
+        notes.append(f"{round(100 * cached / (cached + origin))}% hit")
+    age_text = _format_age_range(age)
+    if age_text:
+        notes.append(age_text)
+    missed = _origin_bytes(sizes) if origin else ""
+    if missed:
+        notes.append(f"{missed} missed")
+    suffix = f" ({', '.join(notes)})" if notes else ""
+    return f"{kind} {', '.join(pieces)}{suffix}"
+
+
+def _format_age_range(age: dict[str, int] | None) -> str:
+    if not age or "min" not in age or "max" not in age:
+        return ""
+    if age["min"] == age["max"]:
+        return f"age {format_clock(age['min'])}"
+    return f"age {format_clock(age['min'])}-{format_clock(age['max'])}"
+
+
+def _origin_bytes(sizes: dict[str, int] | None) -> str:
+    if not sizes:
+        return ""
+    total = sum(int(sizes.get(status) or 0) for status in _CACHE_ORIGIN)
+    if total <= 0:
+        return ""
+    return format_bytes(total)
+
+
+def format_bytes(size: int) -> str:
+    if size < 1024:
+        return f"{size}B"
+    if size < 1024 * 1024:
+        return f"{round(size / 1024)}KB"
+    value = size / (1024 * 1024)
+    if value >= 10:
+        return f"{round(value)}MB"
+    return f"{value:.1f}MB"
+
+
 def summary_lines(
     *,
     title: str | None,
@@ -909,6 +1153,11 @@ def summary_lines(
     lines = ["=" * 60, "QA SUMMARY", "=" * 60, ""]
     for label, value in rows:
         lines.append(f"{label:<18}{value}")
+    cache_rows = cache_summary_rows(results)
+    if cache_rows:
+        lines.append(f"{'Cache:':<18}{cache_rows[0]}")
+        for extra in cache_rows[1:]:
+            lines.append(f"{'':<18}{extra}")
     lines.append("")
     for result in results:
         if result.status != "warn":
@@ -978,6 +1227,7 @@ class Report:
                 "warnings": sum(1 for result in self.results if result.status == "warn"),
                 "failed": sum(1 for result in self.results if result.status == "fail"),
                 "elapsed_seconds": _round(elapsed),
+                "cache": _summary_cache(self.results),
             },
             "results": [result.as_dict() for result in self.results],
             "error": self.error,
@@ -1023,6 +1273,9 @@ def _print_result(result: VideoResult) -> None:
         message = f"  {result.failures[0]}"
     elif result.warnings:
         message = f"  {result.warnings[0]}"
+    cache_line = format_cache_line(result.cache)
+    if cache_line:
+        emit(f"  {cache_line}")
     emit(f"  {label} {result.elapsed:.2f}s{message}")
     if result.screenshot:
         emit(f"      {result.screenshot}")

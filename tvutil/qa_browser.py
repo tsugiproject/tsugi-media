@@ -23,15 +23,22 @@ from tvutil.qa import (
     VideoResult,
     WorkItem,
     apply_qa_header,
+    cache_annotation,
+    cache_kind,
     caption_summary,
     display_path,
     ensure_playwright,
+    format_cache_line,
     format_media_error,
     is_abort,
     is_ignorable_url,
     judge_captions,
     media_kind,
+    normalize_cache_status,
+    note_cache,
     origin_of,
+    parse_age,
+    parse_content_length,
     points_for_mode,
     problem_message,
     redact_text,
@@ -425,7 +432,25 @@ class _Tester:
 
     def _on_response(self, response) -> None:
         request = response.request
-        self._note(response.url, response.status, None, getattr(request, "resource_type", ""))
+        cache_status = None
+        age = None
+        size = None
+        try:
+            headers = response.headers
+            cache_status = headers.get("cf-cache-status")
+            age = parse_age(headers.get("age"))
+            size = parse_content_length(headers.get("content-length"))
+        except Exception:
+            pass
+        self._note(
+            response.url,
+            response.status,
+            None,
+            getattr(request, "resource_type", ""),
+            cache_status=cache_status,
+            age=age,
+            size=size,
+        )
 
     def _on_requestfailed(self, request) -> None:
         failure = request.failure
@@ -433,12 +458,22 @@ class _Tester:
             failure = failure()
         self._note(request.url, None, str(failure or ""), getattr(request, "resource_type", ""))
 
-    def _note(self, url: str, status: int | None, error: str | None, resource_type: str) -> None:
+    def _note(
+        self,
+        url: str,
+        status: int | None,
+        error: str | None,
+        resource_type: str,
+        cache_status: str | None = None,
+        age: int | None = None,
+        size: int | None = None,
+    ) -> None:
         shown = redact_url(url)
+        annotation = cache_annotation(cache_status, age) if not error else ""
         if error:
             line = f"FAILED {error} {resource_type} {shown}"
         else:
-            line = f"HTTP {status} {resource_type} {shown}"
+            line = f"HTTP {status}{annotation} {resource_type} {shown}"
         if is_ignorable_url(url):
             if self.config.debug:
                 self.clock.trace(line)
@@ -451,6 +486,14 @@ class _Tester:
             origins.add(item_origin)
         if origin not in origins:
             return
+        if not error:
+            note_cache(
+                self.result.cache,
+                kind=cache_kind(url, resource_type),
+                status=normalize_cache_status(cache_status),
+                age=age,
+                size=size,
+            )
         if error and is_abort(error):
             return
         kind = media_kind(url)
@@ -901,6 +944,7 @@ class _Tester:
             "status: fail",
             f"origins: {', '.join(self.session.origins)}",
             f"header: {QA_HEADER}: {QA_HEADER_VALUE}",
+            format_cache_line(self.result.cache) or "cache: CF-Cache-Status was not seen",
             "",
             *self.clock.lines,
             "",
