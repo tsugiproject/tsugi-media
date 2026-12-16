@@ -845,6 +845,32 @@ def is_ignorable_url(url: str) -> bool:
     return any(host == item or host.endswith("." + item) for item in ignored)
 
 
+def is_expected_csp(url: str = "", text: str = "") -> bool:
+    """The player CSP blocks Cloudflare's analytics beacon on every page.
+
+    That block is expected. A content-security-policy error for any other script
+    is still reported.
+    """
+    if url and _insights_beacon(url):
+        return True
+    lowered = text.lower()
+    if "static.cloudflareinsights.com" not in lowered or "beacon.min.js" not in lowered:
+        return False
+    return (
+        "content-security-policy" in lowered
+        or "content security policy" in lowered
+        or "script-src" in lowered
+    )
+
+
+def _insights_beacon(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host != "static.cloudflareinsights.com" and not host.endswith(".static.cloudflareinsights.com"):
+        return False
+    return "beacon.min.js" in unquote(parts.path).lower()
+
+
 def problem_message(*, status: int | None, error: str | None, kind: str, label: str | None) -> str:
     what = {
         "playlist": "media playlist",

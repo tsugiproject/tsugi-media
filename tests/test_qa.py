@@ -53,6 +53,7 @@ from tvutil.qa import (
     format_clock,
     interpreter_action,
     is_abort,
+    is_expected_csp,
     is_ignorable_url,
     judge_captions,
     load_catalog,
@@ -194,6 +195,27 @@ class HeaderTests(unittest.TestCase):
         self.assertEqual(media_kind("https://video.tsugi.org/embed/DJ4E/DJ_01_01"), "")
         self.assertTrue(is_abort("net::ERR_ABORTED"))
         self.assertFalse(is_abort("net::ERR_CONNECTION_RESET"))
+        beacon = (
+            "https://static.cloudflareinsights.com/beacon.min.js/"
+            "vce701823e78c4301a35b7e07294d87301792088814092"
+        )
+        blocked = (
+            "Content-Security-Policy: The page’s settings blocked a script (script-src-elem) "
+            f"at {beacon} from being executed because it violates the following directive: "
+            "“script-src 'self' 'sha256-G5r51IAojHFcdZGH0m3qgJBz3XhodoBQZbyFEXSVbL8='”"
+        )
+        self.assertTrue(is_expected_csp(beacon, "csp"))
+        self.assertTrue(is_expected_csp(text=blocked))
+        self.assertFalse(
+            is_expected_csp(
+                text=(
+                    "Content-Security-Policy: blocked a script at https://video.tsugi.org/player.js "
+                    "because it violates script-src"
+                )
+            )
+        )
+        self.assertFalse(is_expected_csp("https://video.tsugi.org/media/segment00000.ts", "csp"))
+        self.assertFalse(is_expected_csp(text="Uncaught Error: qa-boom"))
         self.assertEqual(
             problem_message(status=404, error=None, kind="segment", label="75%"),
             "HTTP 404 on media segment at 75%",

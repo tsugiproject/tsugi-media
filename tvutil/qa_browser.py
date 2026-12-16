@@ -41,6 +41,7 @@ from tvutil.qa import (
     format_cache_line,
     format_media_error,
     is_abort,
+    is_expected_csp,
     is_ignorable_url,
     judge_captions,
     media_kind,
@@ -494,7 +495,12 @@ class _Tester:
                             "upgrade",
                         }
                     }
-                if self.config.debug and origin_of(request.url) and not is_ignorable_url(request.url):
+                if (
+                    self.config.debug
+                    and origin_of(request.url)
+                    and not is_ignorable_url(request.url)
+                    and not is_expected_csp(request.url)
+                ):
                     shown = redact_url(request.url)
                     if tagged:
                         self.clock.trace(
@@ -521,7 +527,13 @@ class _Tester:
 
     def _on_console(self, msg) -> None:
         try:
-            text = redact_text(msg.text)[:500]
+            raw = msg.text or ""
+        except Exception:
+            raw = ""
+        if is_expected_csp(text=raw):
+            return
+        try:
+            text = redact_text(raw)[:500]
         except Exception:
             text = ""
         if msg.type in {"error", "warning"} and len(self.console_messages) < 100:
@@ -539,6 +551,8 @@ class _Tester:
 
     def _on_request(self, request) -> None:
         try:
+            if is_expected_csp(getattr(request, "url", "") or ""):
+                return
             self.network.start(
                 _request_key(request),
                 method=str(getattr(request, "method", "GET") or "GET"),
@@ -551,6 +565,8 @@ class _Tester:
             return
 
     def _on_response(self, response) -> None:
+        if is_expected_csp(getattr(response, "url", "") or ""):
+            return
         request = response.request
         cache_status = None
         age = None
@@ -589,6 +605,8 @@ class _Tester:
 
     def _on_requestfinished(self, request) -> None:
         try:
+            if is_expected_csp(getattr(request, "url", "") or ""):
+                return
             self.network.finish(_request_key(request), now=time.monotonic())
         except Exception:
             return
@@ -598,6 +616,8 @@ class _Tester:
         if callable(failure):
             failure = failure()
         error = str(failure or "")
+        if is_expected_csp(getattr(request, "url", "") or "", error):
+            return
         try:
             self.network.fail(
                 _request_key(request),
