@@ -16,6 +16,21 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from datetime import datetime, timezone
+
+from tvutil.qa_diag import (
+    NetworkLog,
+    aggregate_diagnostics,
+    browser_snapshot,
+    cloudflare_challenge,
+    cloudflare_colo,
+    diagnostic_header_fields,
+    failure_document,
+    failure_lines,
+    page_html,
+    peak_in_window,
+    publish_diagnostics,
+)
 from tvutil.qa import (
     QA_HEADER,
     QA_HEADER_VALUE,
@@ -48,12 +63,14 @@ from tvutil.qa import (
     parse_content_length,
     origin_of,
     problem_message,
+    redact_text,
     redact_url,
     run,
     _print_result,
     sample_points,
     select_work,
     summary_lines,
+    video_heading,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -576,7 +593,7 @@ class RunTests(unittest.TestCase):
 
             session = Session()
             code = run(
-                config(report=str(report_path), verbose=True),
+                config(report=str(report_path), artifacts=str(Path(tmp) / "artifacts"), verbose=True),
                 transport=transport,
                 browser_factory=lambda _config, _origins: session,
             )
@@ -590,6 +607,11 @@ class RunTests(unittest.TestCase):
             self.assertEqual(saved["configuration"]["qa_header"]["name"], QA_HEADER)
             self.assertEqual(saved["summary"]["passed"], 1)
             self.assertEqual(saved["browser"]["version"], "Chrome 1.2.3")
+            summary = json.loads((Path(tmp) / "artifacts" / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["summary"]["passed"], 1)
+            self.assertEqual(summary["diagnostics"]["requests"], 0)
+            self.assertIn("failures_by_phase", summary["diagnostics"])
+            self.assertNotIn("X-Tsugi-Media-QA", json.dumps(summary))
 
             def fail_then_pass(item, clock):
                 if item.identifier == "DJ_01_01":
@@ -612,7 +634,11 @@ class RunTests(unittest.TestCase):
                 def close(self) -> None:
                     return None
 
-            code = run(config(), transport=transport, browser_factory=lambda *_args: Both())
+            code = run(
+                config(artifacts=str(Path(tmp) / "both")),
+                transport=transport,
+                browser_factory=lambda *_args: Both(),
+            )
             self.assertEqual(code, 1)
 
             code = run(
@@ -640,11 +666,12 @@ class RunTests(unittest.TestCase):
         def transport(url, headers, timeout):
             return response(feed(["nope"]))
 
-        code = run(
-            config(),
-            transport=transport,
-            browser_factory=lambda *_args: (_ for _ in ()).throw(AssertionError("no browser")),
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            code = run(
+                config(artifacts=str(Path(tmp) / "artifacts")),
+                transport=transport,
+                browser_factory=lambda *_args: (_ for _ in ()).throw(AssertionError("no browser")),
+            )
         self.assertEqual(code, 1)
 
     def test_startup_does_not_import_playwright(self) -> None:
@@ -692,6 +719,291 @@ class CliTests(unittest.TestCase):
         self.assertIn("playwright", requirements)
         checked = subprocess.run(["bash", "-n", str(ROOT / "bin" / "install-qa.sh")], capture_output=True, text=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
+
+
+class DiagnosticTests(unittest.TestCase):
+    def test_header_allowlist_drops_secrets(self) -> None:
+        fields = diagnostic_header_fields(
+            {
+                "Content-Type": "text/html; charset=utf-8",
+                "CF-Ray": "8b1d4e3a2c7f8d21-EWR",
+                "CF-Cache-Status": "MISS",
+                "cf-mitigated": "challenge",
+                "Age": "40",
+                "Server": "cloudflare",
+                "Retry-After": "30",
+                "Set-Cookie": "session=sekrit",
+                "Cookie": "session=sekrit",
+                "Authorization": "Bearer sekrit",
+                "X-Tsugi-Media-QA": "1",
+            }
+        )
+        self.assertEqual(fields["content_type"], "text/html")
+        self.assertEqual(fields["cf_ray"], "8b1d4e3a2c7f8d21-EWR")
+        self.assertEqual(fields["cf_cache_status"], "MISS")
+        self.assertEqual(fields["cf_mitigated"], "challenge")
+        self.assertEqual(fields["age"], 40)
+        self.assertEqual(fields["server"], "cloudflare")
+        self.assertEqual(fields["retry_after"], "30")
+        self.assertNotIn("sekrit", json.dumps(fields))
+        self.assertNotIn("X-Tsugi-Media-QA", json.dumps(fields))
+        self.assertEqual(cloudflare_colo(fields["cf_ray"]), "EWR")
+        self.assertIsNone(cloudflare_colo("no-code-here"))
+
+    def test_outstanding_requests_are_frozen_before_teardown(self) -> None:
+        start = datetime(2026, 12, 15, 21, 43, 12, tzinfo=timezone.utc)
+        log = NetworkLog(wall_start=start, mono_start=100.0)
+        log.start(
+            "embed",
+            method="GET",
+            url="https://video.example/embed/DJ4E/DJ_03_04?token=sekrit",
+            resource_type="document",
+            now=100.0,
+            phase="open",
+            wall=1_000.0,
+        )
+        log.start(
+            "segment",
+            method="GET",
+            url="https://video.example/media/segment00000.ts",
+            resource_type="media",
+            now=101.0,
+            phase="open",
+            wall=1_001.0,
+        )
+        log.headers(
+            "segment",
+            status=206,
+            fields=diagnostic_header_fields({"CF-Ray": "abcd-ORD", "CF-Cache-Status": "MISS"}),
+            now=101.4,
+        )
+        log.finish("segment", now=101.5)
+        frozen = log.freeze(115.01)
+        log.fail("embed", error="net::ERR_ABORTED", now=115.2, expected=True)
+        log.start(
+            "late",
+            method="GET",
+            url="https://video.example/after-close",
+            resource_type="document",
+            now=115.3,
+            phase="open",
+        )
+        view = log.view(120.0)
+        self.assertEqual(len(view["outstanding"]), 1)
+        hanging = view["outstanding"][0]
+        self.assertEqual(hanging["state"], "awaiting headers")
+        self.assertEqual(hanging["path"], "/embed/DJ4E/DJ_03_04?token=sekrit")
+        self.assertEqual(hanging["elapsed_seconds"], 15.01)
+        self.assertFalse(hanging["headers_received"])
+        self.assertFalse(hanging["download_complete"])
+        self.assertEqual(view["request_count"], 2)
+        self.assertEqual(len(view["requests"]), 2)
+        finished = next(item for item in view["requests"] if item["resource_type"] == "media")
+        self.assertEqual(finished["state"], "complete")
+        self.assertTrue(finished["download_complete"])
+        self.assertEqual(finished["cf_ray"], "abcd-ORD")
+        self.assertEqual(view["colos"], {"ORD": 1})
+        self.assertEqual(view["expected_cancellations"], 0)
+        self.assertEqual(frozen["outstanding"][0]["url"], hanging["url"])
+
+    def test_aborts_are_recorded_apart_from_failures(self) -> None:
+        log = NetworkLog(wall_start=datetime.now(timezone.utc), mono_start=0.0)
+        log.start("gone", method="GET", url="https://video.example/a.ts", resource_type="media", now=1.0, phase="25%")
+        log.fail("gone", error="net::ERR_ABORTED", now=1.2, expected=False)
+        log.start("reset", method="GET", url="https://video.example/b.ts", resource_type="media", now=2.0, phase="25%")
+        log.fail("reset", error="net::ERR_CONNECTION_RESET", now=3.5, expected=False)
+        log.start("missing", method="GET", url="https://video.example/c.ts", resource_type="media", now=4.0, phase="50%")
+        log.headers("missing", status=404, fields=diagnostic_header_fields({"CF-Ray": "ffff-IAD"}), now=4.2)
+        log.finish("missing", now=4.3)
+        view = log.view(5.0)
+        self.assertEqual(view["expected_cancellations"], 1)
+        self.assertEqual(len(view["network_failures"]), 1)
+        self.assertEqual(view["network_failures"][0]["error"], "net::ERR_CONNECTION_RESET")
+        self.assertEqual(view["http_errors"][0]["status"], 404)
+        self.assertEqual(view["http_errors"][0]["cf_ray"], "ffff-IAD")
+        self.assertEqual(view["requests"][0]["state"], "failed")
+        self.assertTrue(view["requests"][0]["expected_cancel"])
+
+    def test_challenge_signals_ignore_a_normal_cloudflare_response(self) -> None:
+        plain = [{"cf_mitigated": None, "server": "cloudflare", "path": "/embed/DJ4E/DJ_03_04", "url": "https://video.example/a"}]
+        self.assertFalse(cloudflare_challenge(requests=plain, title="DJ 03.04", html="<video id='video'>")["detected"])
+        blocked = cloudflare_challenge(
+            requests=[{"cf_mitigated": "challenge", "path": "/embed/DJ4E/DJ_03_04"}],
+            title="Just a moment...",
+            html="<div id='cf-browser-verification'>Enable JavaScript and cookies to continue</div>",
+        )
+        self.assertTrue(blocked["detected"])
+        self.assertTrue(any(reason.startswith("cf-mitigated:") for reason in blocked["reasons"]))
+        csp = "Loading https://static.cloudflareinsights.com/beacon.min.js violates script-src"
+        self.assertFalse(cloudflare_challenge(requests=plain, title="Clip", html=csp)["detected"])
+        self.assertTrue(
+            cloudflare_challenge(requests=[], page_url="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/orchestrate")[
+                "detected"
+            ]
+        )
+
+    def test_page_html_is_bounded_and_redacted(self) -> None:
+        html = "<p>Cookie: session=sekrit</p><a href='https://video.example/a?token=sekrit'>x</a>" + ("y" * 20)
+        text = page_html(html, error=None, redact=redact_text)
+        self.assertNotIn("sekrit", text)
+        self.assertIn("Cookie: REDACTED", text)
+        self.assertIn("token=REDACTED", text)
+        huge = page_html("z" * 600_000, error=None, redact=lambda value: value)
+        self.assertLess(len(huge), 600_000)
+        self.assertIn("truncated", huge)
+        missing = page_html(None, error="page already closed", redact=lambda value: value)
+        self.assertIn("page already closed", missing)
+
+    def test_failure_block_and_run_summary(self) -> None:
+        diagnostics = {
+            "phase": "open",
+            "http_errors": [],
+            "network_failures": [],
+            "outstanding": [
+                {
+                    "method": "GET",
+                    "path": "/embed/DJ4E/DJ_03_04",
+                    "elapsed_seconds": 15.01,
+                    "state": "awaiting headers",
+                    "status": None,
+                    "cf_ray": None,
+                }
+            ],
+            "browser_errors": 0,
+            "js_exceptions": 0,
+            "expected_cancellations": 0,
+            "cloudflare_challenge": False,
+            "challenge_reasons": [],
+            "request_count": 1,
+            "request_starts": [10.0, 10.2, 10.4, 20.0],
+            "colos": {"EWR": 4, "ORD": 1},
+            "slowest": [
+                {
+                    "video": "DJ_03_04",
+                    "elapsed_seconds": 15.01,
+                    "method": "GET",
+                    "path": "/embed/DJ4E/DJ_03_04",
+                    "status": None,
+                    "state": "awaiting headers",
+                    "cf_ray": None,
+                }
+            ],
+        }
+        lines = failure_lines(
+            diagnostics,
+            ["qa-results/DJ_03_04.png", "qa-results/DJ_03_04.json", "qa-results/DJ_03_04.html"],
+        )
+        text = "\n".join(lines)
+        self.assertIn("HTTP errors: 0", text)
+        self.assertIn("Network failures: 0", text)
+        self.assertIn("Outstanding requests: 1", text)
+        self.assertIn("15.01s GET /embed/DJ4E/DJ_03_04 (awaiting headers)", text)
+        self.assertIn("Browser errors: 0", text)
+        self.assertIn("Cloudflare challenge: not detected", text)
+        self.assertIn("qa-results/DJ_03_04.json", text)
+        result = VideoResult(
+            "DJ_03_04",
+            "Debugging",
+            "https://video.example/embed/DJ4E/DJ_03_04",
+            "fail",
+            15.12,
+            failures=["Timed out opening embed page"],
+            diagnostics=diagnostics,
+            screenshot="qa-results/DJ_03_04.png",
+            diagnostics_path="qa-results/DJ_03_04.json",
+            page_path="qa-results/DJ_03_04.html",
+        )
+        import io
+        from contextlib import redirect_stdout
+
+        quiet = io.StringIO()
+        with redirect_stdout(quiet):
+            _print_result(result)
+        printed = quiet.getvalue()
+        self.assertIn("FAIL 15.12s  Timed out opening embed page", printed)
+        self.assertIn("15.01s GET /embed/DJ4E/DJ_03_04 (awaiting headers)", printed)
+        self.assertNotIn("X-Tsugi-Media-QA", printed)
+        passed = VideoResult("DJ_01_01", "One", "https://video.example/a", "pass", 1.25)
+        quiet = io.StringIO()
+        with redirect_stdout(quiet):
+            _print_result(passed)
+        self.assertNotIn("Outstanding", quiet.getvalue())
+        self.assertIn("PASS 1.25s", quiet.getvalue())
+
+        other = VideoResult(
+            "DJ_07_01",
+            "Seven",
+            "https://video.example/embed/DJ4E/DJ_07_01",
+            "fail",
+            15.1,
+            diagnostics={
+                "phase": "open",
+                "http_errors": [
+                    {
+                        "status": 403,
+                        "method": "GET",
+                        "path": "/embed/DJ4E/DJ_07_01",
+                        "elapsed_seconds": 0.4,
+                        "cf_ray": "zzzz-EWR",
+                    }
+                ],
+                "network_failures": [{"error": "net::ERR_CONNECTION_RESET", "expected_cancel": False}],
+                "outstanding": [{"path": "/embed/DJ4E/DJ_07_01"}],
+                "js_exceptions": 2,
+                "browser_errors": 1,
+                "cloudflare_challenge": True,
+                "request_count": 3,
+                "request_starts": [20.0, 20.5],
+                "colos": {"EWR": 2},
+                "slowest": [],
+            },
+        )
+        rollup = aggregate_diagnostics([result, other, passed], elapsed=30.0)
+        self.assertEqual(rollup["failures_by_phase"], {"open": 2})
+        self.assertEqual(rollup["http_errors_by_status"], {"403": 1})
+        self.assertEqual(rollup["network_failures_by_reason"], {"net::ERR_CONNECTION_RESET": 1})
+        self.assertEqual(rollup["cloudflare_challenges"], 1)
+        self.assertEqual(rollup["tests_with_outstanding_requests"], 2)
+        self.assertEqual(rollup["javascript_exceptions"], 2)
+        self.assertEqual(rollup["requests"], 4)
+        self.assertEqual(rollup["peak_requests_1s"], 3)
+        self.assertEqual(rollup["peak_requests_10s"], 5)
+        self.assertEqual(rollup["cloudflare_data_centers"]["EWR"], 6)
+        self.assertEqual(rollup["slowest_requests"][0]["video"], "DJ_03_04")
+        self.assertNotIn("request_starts", publish_diagnostics(diagnostics))
+        summary = "\n".join(summary_lines(title="DJ4E", results=[result, other], elapsed=30, error=None, note=None))
+        self.assertIn("QA SUMMARY", summary)
+        self.assertIn("DIAGNOSTICS", summary)
+        self.assertRegex(summary, r"Failures by phase:\s+open 2")
+        self.assertRegex(summary, r"HTTP errors:\s+403 1")
+        self.assertIn("peak 3 in 1s, 5 in 10s", summary)
+        self.assertIn("FAIL  DJ_03_04  Timed out opening embed page", summary)
+        document = failure_document(
+            identification={"id": "DJ_03_04", "url": "https://video.example/embed/DJ4E/DJ_03_04", "elapsed_seconds": 15.12},
+            failures=["Timed out opening embed page"],
+            warnings=[],
+            diagnostics=diagnostics,
+            requests=[{"method": "GET", "url": "https://video.example/embed/DJ4E/DJ_03_04", "state": "awaiting headers"}],
+            browser=browser_snapshot(
+                {
+                    "title": "DJ 03.04",
+                    "url": "https://video.example/embed/DJ4E/DJ_03_04",
+                    "readyState": "loading",
+                    "video": None,
+                    "hlsErrors": [{"type": "networkError", "details": "manifestLoadTimeOut", "fatal": True, "message": "timeout"}],
+                }
+            ),
+            console=[],
+            exceptions=[],
+        )
+        self.assertEqual(document["phase"], "open")
+        self.assertEqual(document["browser"]["ready_state"], "loading")
+        self.assertEqual(document["browser"]["hls_errors"][0]["details"], "manifestLoadTimeOut")
+        self.assertNotIn("cookie", json.dumps(document).lower())
+        self.assertEqual(peak_in_window([0, 0.2, 0.4, 5.0, 5.5, 20.0], 1.0), 3)
+        self.assertEqual(peak_in_window([0, 0.2, 0.4, 5.0, 5.5, 20.0], 10.0), 5)
+        stamp = video_heading(15, 97, "DJ_03_04", datetime(2026, 12, 15, 21, 43, 12))
+        self.assertEqual(stamp, "[15/97] DJ_03_04  2026-12-15 21:43:12")
 
 
 def _qa_ready() -> bool:
@@ -814,6 +1126,12 @@ class BrowserIntegrationTests(unittest.TestCase):
             self.assertGreater(saved["results"][0]["duration"], 1)
             self.assertEqual(saved["results"][0]["captions"][0]["language"], "en")
             self.assertGreaterEqual(saved["results"][0]["captions"][0]["cues"], 2)
+            summary = json.loads((artifacts / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["summary"]["passed"], 1)
+            self.assertGreater(summary["diagnostics"]["requests"], 0)
+            self.assertEqual(list(artifacts.glob("clip.json")), [])
+            self.assertEqual(list(artifacts.glob("clip.html")), [])
+            self.assertRegex(result.stdout, r"\[\d+/\d+\] clip  \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
             media_hits = [hit for hit in media.seen if hit[0].split("?", 1)[0] != "/favicon.ico"]
             self.assertTrue(media_hits)
             for path, header in media_hits:
@@ -821,6 +1139,79 @@ class BrowserIntegrationTests(unittest.TestCase):
             self.assertTrue(other.seen, "the other origin was never requested")
             for _path, header in other.seen:
                 self.assertNotEqual(header, "1")
+
+    def test_a_timeout_writes_diagnostics_without_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            media = _Server()
+            media.start()
+            try:
+                page = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Missing player</title></head>
+<body>
+<p>No video element here.</p>
+<script>console.error("qa-console"); throw new Error("qa-boom");</script>
+</body></html>
+"""
+                catalog = {
+                    "version": "https://jsonfeed.org/version/1.1",
+                    "title": "Local",
+                    "items": [
+                        {
+                            "id": f"http://127.0.0.1:{media.port}/embed/DJ_03_04",
+                            "url": f"http://127.0.0.1:{media.port}/embed/DJ_03_04?token=sekrit",
+                            "title": "Missing",
+                        }
+                    ],
+                }
+                media.routes = {
+                    "/catalog.json": ("application/feed+json", json.dumps(catalog).encode()),
+                    "/embed/DJ_03_04": ("text/html; charset=utf-8", page.encode()),
+                }
+                artifacts = folder / "artifacts"
+                result = subprocess.run(
+                    [
+                        str(TV),
+                        "qa",
+                        f"http://127.0.0.1:{media.port}/catalog.json",
+                        "--timeout",
+                        "2",
+                        "--artifacts",
+                        str(artifacts),
+                    ],
+                    cwd=folder,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+            finally:
+                media.stop()
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("Player did not create video#video", result.stdout)
+            self.assertIn("Outstanding requests:", result.stdout)
+            self.assertIn("artifacts/DJ_03_04.json", result.stdout)
+            self.assertIn("artifacts/DJ_03_04.html", result.stdout)
+            self.assertNotIn("sekrit", result.stdout)
+            saved = json.loads((artifacts / "DJ_03_04.json").read_text(encoding="utf-8"))
+            html = (artifacts / "DJ_03_04.html").read_text(encoding="utf-8")
+            summary = json.loads((artifacts / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["phase"], "open")
+            self.assertEqual(saved["failures"], ["Player did not create video#video"])
+            self.assertEqual(saved["browser"]["title"], "Missing player")
+            self.assertEqual(saved["browser"]["ready_state"], "complete")
+            self.assertIn("No video element here.", html)
+            self.assertNotIn("sekrit", json.dumps(saved))
+            self.assertNotIn("sekrit", html)
+            self.assertTrue(any(item["text"] == "qa-console" for item in saved["console"]))
+            self.assertTrue(any("qa-boom" in item["text"] for item in saved["exceptions"]))
+            documents = [item for item in saved["requests"] if item["resource_type"] == "document"]
+            self.assertEqual(len(documents), 1)
+            document = documents[0]
+            self.assertEqual(document["status"], 200)
+            self.assertTrue(document["download_complete"])
+            self.assertNotIn("sekrit", document["url"])
+            self.assertEqual(summary["diagnostics"]["failures_by_phase"]["open"], 1)
+            self.assertTrue((artifacts / "DJ_03_04.png").is_file())
 
 
 class _Server:

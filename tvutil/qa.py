@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit, urlunsplit
 
+from tvutil.qa_diag import aggregate_diagnostics, diagnostic_summary_lines, publish_diagnostics
+
 
 QA_HEADER = "X-Tsugi-Media-QA"
 QA_HEADER_VALUE = "1"
@@ -202,6 +204,9 @@ class VideoResult:
     cache: dict[str, Any] = field(default_factory=dict)
     screenshot: str | None = None
     log_path: str | None = None
+    diagnostics_path: str | None = None
+    page_path: str | None = None
+    diagnostics: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -225,7 +230,13 @@ class VideoResult:
             "failures": list(self.failures),
             "network_errors": self.network_errors,
             "cache": self.cache or None,
-            "artifacts": {"screenshot": self.screenshot, "log": self.log_path},
+            "diagnostics": publish_diagnostics(self.diagnostics),
+            "artifacts": {
+                "screenshot": self.screenshot,
+                "log": self.log_path,
+                "diagnostics": self.diagnostics_path,
+                "page": self.page_path,
+            },
         }
 
 
@@ -351,7 +362,7 @@ def run(
     # version can overlap those calls without sharing a page.
     try:
         for number, item in enumerate(plan.items, start=1):
-            emit(f"[{number}/{len(plan.items)}] {item.identifier}")
+            emit(video_heading(number, len(plan.items), item.identifier))
             emit(f"  {item.title}")
             if config.verbose and item.url:
                 emit(f"  {redact_url(item.url)}")
@@ -376,6 +387,7 @@ def run(
             report.results = results
             _print_result(result, verbose=config.verbose)
             report.write(started, final=False)
+            _write_diagnostics_summary(report, started)
     except KeyboardInterrupt:
         interrupted = True
         emit()
@@ -1127,6 +1139,12 @@ def format_bytes(size: int) -> str:
     return f"{value:.1f}MB"
 
 
+def video_heading(number: int, total: int, identifier: str, when: datetime | None = None) -> str:
+    """Start line for one video, with the local wall clock."""
+    moment = when.astimezone() if when is not None else datetime.now().astimezone()
+    return f"[{number}/{total}] {identifier}  {moment.strftime('%Y-%m-%d %H:%M:%S')}"
+
+
 def summary_lines(
     *,
     title: str | None,
@@ -1134,6 +1152,7 @@ def summary_lines(
     elapsed: float,
     error: str | None,
     note: str | None,
+    diagnostics_file: str | None = None,
 ) -> list[str]:
     passed = sum(1 for result in results if result.status == "pass")
     warnings = sum(1 for result in results if result.status == "warn")
@@ -1176,6 +1195,12 @@ def summary_lines(
         if result.url:
             lines.append(f"      {redact_url(result.url)}")
         lines.append("")
+    lines.extend(
+        diagnostic_summary_lines(
+            aggregate_diagnostics(results, elapsed),
+            path=diagnostics_file,
+        )
+    )
     lines.append("=" * 60)
     return lines
 
@@ -1246,12 +1271,14 @@ class Report:
 
 def print_summary(report: Report, started_mono: float, *, note: str | None) -> None:
     title = report.catalog.title if report.catalog else None
+    diagnostics_file = _write_diagnostics_summary(report, started_mono)
     lines = summary_lines(
         title=title,
         results=report.results,
         elapsed=time.monotonic() - started_mono,
         error=report.error,
         note=note,
+        diagnostics_file=diagnostics_file,
     )
     emit()
     for line in lines:
@@ -1267,6 +1294,8 @@ def complain(text: str) -> None:
 
 
 def _print_result(result: VideoResult, *, verbose: bool = False) -> None:
+    from tvutil.qa_diag import failure_lines
+
     label = result.status.upper()
     message = ""
     if result.failures:
@@ -1278,9 +1307,54 @@ def _print_result(result: VideoResult, *, verbose: bool = False) -> None:
         if cache_line:
             emit(f"  {cache_line}")
     emit(f"  {label} {result.elapsed:.2f}s{message}")
-    if result.screenshot:
+    if result.status == "fail" and result.diagnostics:
+        paths = [result.screenshot, result.diagnostics_path, result.page_path]
+        for line in failure_lines(result.diagnostics, [path for path in paths if path]):
+            emit(line)
+    elif result.screenshot:
         emit(f"      {result.screenshot}")
     emit()
+
+
+def _write_diagnostics_summary(report: Report, started_mono: float) -> str | None:
+    """Rewrite qa-results/summary.json. A write failure does not change the exit code."""
+    if not report.results and not report.interrupted:
+        return None
+    try:
+        directory = Path(report.config.artifacts)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "summary.json"
+        elapsed = time.monotonic() - started_mono
+        catalog = report.catalog
+        payload = {
+            "diagnostics_version": 1,
+            "catalog": {
+                "url": redact_url(catalog.url) if catalog else redact_url(report.config.catalog),
+                "title": catalog.title if catalog else None,
+            },
+            "browser": report.browser,
+            "started_at": report.started.astimezone().isoformat(timespec="seconds"),
+            "finished_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "interrupted": report.interrupted,
+            "elapsed_seconds": _round(elapsed),
+            "summary": {
+                "tested": len(report.results),
+                "passed": sum(1 for result in report.results if result.status == "pass"),
+                "warnings": sum(1 for result in report.results if result.status == "warn"),
+                "failed": sum(1 for result in report.results if result.status == "fail"),
+                "cache": _summary_cache(report.results),
+            },
+            "diagnostics": aggregate_diagnostics(report.results, elapsed),
+            "results": [result.as_dict() for result in report.results],
+            "error": report.error,
+        }
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+        return display_path(path)
+    except Exception as exc:
+        complain(f"Could not write diagnostics summary: {exc}")
+        return None
 
 
 def _parse_feed(data: Any) -> dict[str, Any]:

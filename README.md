@@ -138,7 +138,7 @@ A missing caption is a warning, the same way `tv check` treats it. `--require-ca
 Verbose output is a timeline for the video being played:
 
 ```
-[1/8] DJ_01_01
+[1/8] DJ_01_01  2026-12-15 21:43:12
   DJ 01.01 Django for Everybody
   https://video.tsugi.org/embed/DJ4E/DJ_01_01
 
@@ -161,7 +161,27 @@ Verbose output is a timeline for the video being played:
 
 Cloudflare sends `CF-Cache-Status` on responses from the video origin. A verbose run prints each video's cache line before its result. Every run, verbose or not, prints the combined totals in the summary. `tv qa` totals playlists, segments, initialization segments, and captions, and also scripts or stylesheets when those were actually cached. `HIT`, `STALE`, `REVALIDATED`, and `UPDATING` were served from the edge. `MISS` and `EXPIRED` were fetched from the origin. `Age` is how long Cloudflare has held a hit. Byte totals come from `Content-Length` and only cover responses that sent one, so an HTTP/2 response with no length is counted in the hit or miss total and left out of the bytes. A miss is not a playback failure. The embed page is usually `DYNAMIC`, and responses that are only `DYNAMIC` or `BYPASS` are left off the line. If the header is missing, the line says so instead of calling it a miss. The same counts are stored on each video as `cache`, and totaled in `summary.cache`, when `--report` is set.
 
-On a failure the browser stays on that video long enough to save a screenshot and a log under `qa-results/`. One video failing does not stop the rest. Ctrl-C closes the browser and prints the summary of whatever finished. Exit status is 130.
+On a failure the browser stays on that video long enough to save a screenshot, a log, the page HTML, and a JSON diagnostic file under `qa-results/`. The JSON is written from a snapshot taken before the page is closed, so the cancellations from tearing the browser down are not what the file describes. One video failing does not stop the rest. Ctrl-C closes the browser and prints the summary of whatever finished. Exit status is 130.
+
+A failed video looks like this. A pass stays on one line.
+
+```
+[15/97] DJ_03_04  2026-12-15 21:43:12
+  FAIL 15.12s  Timed out opening embed page
+  HTTP errors: 0
+  Network failures: 0
+  Outstanding requests: 1
+    15.01s GET /embed/DJ4E/DJ_03_04 (awaiting headers)
+  Browser errors: 0
+  Cloudflare challenge: not detected
+  qa-results/DJ_03_04.png
+  qa-results/DJ_03_04.json
+  qa-results/DJ_03_04.html
+```
+
+`awaiting headers` means the request was sent and nothing came back. `downloading` means the response headers arrived and the body was still in flight. A request that reached `complete` finished downloading. HTTP status, `CF-Ray`, `CF-Cache-Status`, `cf-mitigated`, `Age`, `Server`, and `Retry-After` are recorded when the response sent them. Aborts from a seek, or from closing the page, are counted as expected cancellations and are not listed as network failures. A Cloudflare challenge is reported when a response carries `cf-mitigated`, or when the page title or HTML is a challenge interstitial.
+
+The JSON file has the failure, the phase it happened in, the browser and video state, console errors, uncaught exceptions, hls.js errors when the page exposes them, and the request history for that video. The HTML file is the document at the time of the failure. Cookies, authorization headers, the QA header, and query parameters that look like tokens are left out. Collecting this is best-effort and bounded. It does not change a pass into a fail, and it does not replace the original failure message.
 
 The summary is printed when the run finishes:
 
@@ -186,7 +206,26 @@ FAIL  DJ_07_03  HTTP 404 on media segment at 75%
       https://video.tsugi.org/embed/DJ4E/DJ_07_03
 
 ============================================================
+DIAGNOSTICS
+============================================================
+
+Failures by phase:        open 1
+HTTP errors:              404 1
+Network failures:         none
+Cloudflare challenges:    0
+Outstanding at failure:   0
+JavaScript exceptions:    0
+Browser console errors:   0
+Requests:                 820 (3.25/s, peak 12 in 1s, 40 in 10s)
+Cloudflare data centers:  EWR 800
+Slowest requests:
+  4.20s 404 GET /media/segment.ts cf-ray=abcd-EWR (DJ_07_03)
+Summary:                  qa-results/summary.json
+
+============================================================
 ```
+
+`qa-results/summary.json` is rewritten as the run goes, including after Ctrl-C. It has the same counts, the cache totals, and one row per video that finished, pass or fail. The per-video JSON files are only written for failures. The summary's request rate is requests per second over the whole run, and the peaks are the busiest one-second and ten-second stretches. The data-center codes are the suffix of `CF-Ray`.
 
 Exit status is 0 when every tested video passed or only warned, 1 when a video or a catalog entry failed, 2 when the catalog, the virtual environment, or Chrome could not be used.
 
@@ -202,7 +241,7 @@ X-Tsugi-Media-QA: 1
 
 Requests to any other origin do not. The Tsugi Video server can use the header to keep automated QA out of view counts. The browser's user agent is left alone, and the page's own player is the thing that plays the video.
 
-If `tv qa` says Playwright is missing, run `bin/install-qa.sh`. If it says Chrome did not launch, install Google Chrome. Do not run `playwright install`. That downloads browser engines this command is not using. A video that reaches metadata and then reports a decode error or `0x0` dimensions is a codec problem in that browser. A `HTTP 404 on media segment` is a missing file. A stall at `0.0 seconds` with no media response is the player never starting. The log next to the screenshot has the request list.
+If `tv qa` says Playwright is missing, run `bin/install-qa.sh`. If it says Chrome did not launch, install Google Chrome. Do not run `playwright install`. That downloads browser engines this command is not using. A video that reaches metadata and then reports a decode error or `0x0` dimensions is a codec problem in that browser. A `HTTP 404 on media segment` is a missing file. A stall at `0.0 seconds` with no media response is the player never starting. The log next to the screenshot is the timeline. The JSON file next to it is the request history.
 
 ## This folder
 

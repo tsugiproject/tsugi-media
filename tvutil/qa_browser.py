@@ -9,7 +9,17 @@ from __future__ import annotations
 import time
 import traceback
 from dataclasses import dataclass
+from datetime import datetime
 
+from tvutil.qa_diag import (
+    NetworkLog,
+    browser_snapshot,
+    cloudflare_challenge,
+    compact_diagnostics,
+    diagnostic_header_fields,
+    failure_document,
+    page_html,
+)
 from tvutil.qa import (
     QA_HEADER,
     QA_HEADER_VALUE,
@@ -53,6 +63,38 @@ INIT_JS = """
   window.__tvQaInstalled = true;
   window.__tvQaFrames = 0;
   window.__tvQaEvents = [];
+  window.__tvQaHls = [];
+  try {
+    let hlsCtor;
+    const hook = (Ctor) => {
+      const proto = Ctor && Ctor.prototype;
+      if (!proto || proto.__tvQaHooked || typeof proto.trigger !== "function") return;
+      const original = proto.trigger;
+      proto.__tvQaHooked = true;
+      proto.trigger = function (event, data) {
+        try {
+          if (event === "hlsError" && data && window.__tvQaHls.length < 30) {
+            window.__tvQaHls.push({
+              type: data.type || "",
+              details: data.details || "",
+              fatal: !!data.fatal,
+              message: data.error ? String(data.error).slice(0, 300) : ""
+            });
+          }
+        } catch (err) {}
+        return original.apply(this, arguments);
+      };
+    };
+    Object.defineProperty(window, "Hls", {
+      configurable: true,
+      enumerable: true,
+      get() { return hlsCtor; },
+      set(value) {
+        hlsCtor = value;
+        try { hook(value); } catch (err) {}
+      }
+    });
+  } catch (err) {}
   const names = [
     "loadedmetadata", "loadeddata", "canplay", "canplaythrough", "playing",
     "waiting", "stalled", "seeking", "seeked", "ended", "error"
@@ -233,6 +275,46 @@ SEEK_JS = """
 }
 """
 
+PAGE_DIAG_JS = """
+() => {
+  const num = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  const video = document.getElementById("video");
+  let videoState = null;
+  if (video) {
+    const err = video.error;
+    const buffered = [];
+    try {
+      for (let i = 0; i < video.buffered.length; i += 1) {
+        buffered.push([
+          Number(video.buffered.start(i).toFixed(3)),
+          Number(video.buffered.end(i).toFixed(3))
+        ]);
+      }
+    } catch (e) {}
+    videoState = {
+      currentTime: num(video.currentTime),
+      duration: num(video.duration),
+      paused: !!video.paused,
+      ended: !!video.ended,
+      seeking: !!video.seeking,
+      readyState: video.readyState,
+      networkState: video.networkState,
+      buffered,
+      errorCode: err ? err.code : null,
+      errorMessage: err && err.message ? String(err.message).slice(0, 300) : "",
+      currentSrc: video.currentSrc || ""
+    };
+  }
+  return {
+    title: document.title || "",
+    url: location.href,
+    readyState: document.readyState,
+    video: videoState,
+    hlsErrors: Array.isArray(window.__tvQaHls) ? window.__tvQaHls.slice(-20) : []
+  };
+}
+"""
+
 DRAIN_JS = """
 () => {
   const events = window.__tvQaEvents || [];
@@ -324,6 +406,13 @@ class _Tester:
         self.caption_warnings: list[str] = []
         self._logged_size = False
         self._play_error = ""
+        self.failure_phase: str | None = None
+        self.wall_start = datetime.now().astimezone()
+        self.network = NetworkLog(wall_start=self.wall_start, mono_start=clock.t0)
+        self.console_messages: list[dict] = []
+        self.js_exceptions: list[dict] = []
+        self.page_snapshot: dict | None = None
+        self._frozen_requests: list[dict] = []
         self.result = VideoResult(
             identifier=item.identifier,
             title=item.title,
@@ -349,7 +438,9 @@ class _Tester:
             self.page.set_default_timeout(timeout_ms)
             self.page.on("console", self._on_console)
             self.page.on("pageerror", self._on_pageerror)
+            self.page.on("request", self._on_request)
             self.page.on("response", self._on_response)
+            self.page.on("requestfinished", self._on_requestfinished)
             self.page.on("requestfailed", self._on_requestfailed)
             if self._open() and self._metadata():
                 self._captions()
@@ -358,20 +449,24 @@ class _Tester:
         except KeyboardInterrupt:
             raise
         except PlaywrightError as exc:
-            self.playback_failures.append(f"Browser error: {exc}")
+            self._fail_playback(f"Browser error: {exc}")
             return self._finish()
         except Exception as exc:
             if self.config.debug:
                 traceback.print_exc()
-            self.playback_failures.append(f"Internal error: {exc}")
+            self._fail_playback(f"Internal error: {exc}")
             return self._finish()
         finally:
+            # Snapshot happens in _finish, while the page is still open.
+            # Closing the context aborts whatever is left in flight.
+            self.network.teardown = True
             self.page = None
             if context is not None:
                 try:
                     context.close()
                 except Exception:
                     pass
+            self.network.release()
 
     def _install_route(self, context) -> None:
         origins = set(self.session.origins)
@@ -419,27 +514,67 @@ class _Tester:
 
         context.route("**/*", handle)
 
+    def _fail_playback(self, message: str) -> None:
+        if not self.playback_failures:
+            self.failure_phase = self.phase
+        self.playback_failures += [message]
+
     def _on_console(self, msg) -> None:
         try:
             text = redact_text(msg.text)[:500]
         except Exception:
             text = ""
+        if msg.type in {"error", "warning"} and len(self.console_messages) < 100:
+            self.console_messages.append(
+                {"type": msg.type, "text": text, "elapsed_seconds": round(self.clock.elapsed(), 3)}
+            )
         if msg.type in {"error", "warning"} or self.config.debug:
             self.clock.trace(f"console {msg.type}: {text}")
 
     def _on_pageerror(self, error) -> None:
-        self.clock.trace(f"pageerror {redact_text(str(error))[:500]}")
+        text = redact_text(str(error))[:500]
+        if len(self.js_exceptions) < 50:
+            self.js_exceptions.append({"text": text, "elapsed_seconds": round(self.clock.elapsed(), 3)})
+        self.clock.trace(f"pageerror {text}")
+
+    def _on_request(self, request) -> None:
+        try:
+            self.network.start(
+                _request_key(request),
+                method=str(getattr(request, "method", "GET") or "GET"),
+                url=redact_url(getattr(request, "url", "") or ""),
+                resource_type=str(getattr(request, "resource_type", "") or ""),
+                now=time.monotonic(),
+                phase=self.phase,
+            )
+        except Exception:
+            return
 
     def _on_response(self, response) -> None:
         request = response.request
         cache_status = None
         age = None
         size = None
+        fields = diagnostic_header_fields(None)
         try:
             headers = response.headers
+            fields = diagnostic_header_fields(headers)
             cache_status = headers.get("cf-cache-status")
             age = parse_age(headers.get("age"))
             size = parse_content_length(headers.get("content-length"))
+        except Exception:
+            pass
+        try:
+            self.network.headers(
+                _request_key(request),
+                status=response.status,
+                fields=fields,
+                now=time.monotonic(),
+                method=str(getattr(request, "method", "GET") or "GET"),
+                url=redact_url(getattr(request, "url", "") or ""),
+                resource_type=str(getattr(request, "resource_type", "") or ""),
+                phase=self.phase,
+            )
         except Exception:
             pass
         self._note(
@@ -452,11 +587,31 @@ class _Tester:
             size=size,
         )
 
+    def _on_requestfinished(self, request) -> None:
+        try:
+            self.network.finish(_request_key(request), now=time.monotonic())
+        except Exception:
+            return
+
     def _on_requestfailed(self, request) -> None:
         failure = request.failure
         if callable(failure):
             failure = failure()
-        self._note(request.url, None, str(failure or ""), getattr(request, "resource_type", ""))
+        error = str(failure or "")
+        try:
+            self.network.fail(
+                _request_key(request),
+                error=error,
+                now=time.monotonic(),
+                expected=is_abort(error),
+                method=str(getattr(request, "method", "GET") or "GET"),
+                url=redact_url(getattr(request, "url", "") or ""),
+                resource_type=str(getattr(request, "resource_type", "") or ""),
+                phase=self.phase,
+            )
+        except Exception:
+            pass
+        self._note(request.url, None, error, getattr(request, "resource_type", ""))
 
     def _note(
         self,
@@ -527,13 +682,13 @@ class _Tester:
         try:
             response = self.page.goto(self.item.url, wait_until="domcontentloaded", timeout=timeout_ms)
         except PlaywrightTimeout:
-            self.playback_failures.append("Timed out opening embed page")
+            self._fail_playback("Timed out opening embed page")
             self._dump_timeout(self._state())
             return False
         status = response.status if response is not None else 0
         self.clock.event(f"HTTP {status}" if status else "No HTTP response")
         if status < 200 or status >= 400:
-            self.playback_failures.append(f"HTTP {status}" if status else "No HTTP response")
+            self._fail_playback(f"HTTP {status}" if status else "No HTTP response")
             return False
         deadline = time.monotonic() + self.config.timeout
         while time.monotonic() < deadline:
@@ -543,7 +698,7 @@ class _Tester:
                 self.clock.event("Found video#video")
                 return True
             time.sleep(0.1)
-        self.playback_failures.append("Player did not create video#video")
+        self._fail_playback("Player did not create video#video")
         self._dump_timeout(self._state())
         return False
 
@@ -559,7 +714,7 @@ class _Tester:
                 time.sleep(0.1)
                 continue
             if state["errorCode"]:
-                self.playback_failures.append(format_media_error(state["errorCode"], state["errorMessage"]))
+                self._fail_playback(format_media_error(state["errorCode"], state["errorMessage"]))
                 return False
             if state["playError"]:
                 self._play_error = state["playError"]
@@ -572,14 +727,14 @@ class _Tester:
                 return True
             time.sleep(0.1)
         if self._play_error:
-            self.playback_failures.append(self._play_error)
+            self._fail_playback(self._play_error)
         else:
             hit = self._latest_hit(("playlist", "segment", "init", "script"))
             if hit is not None:
                 hit.used = True
-                self.playback_failures.append(hit.message())
+                self._fail_playback(hit.message())
             else:
-                self.playback_failures.append("Timed out waiting for metadata")
+                self._fail_playback("Timed out waiting for metadata")
         self._dump_timeout(self._state())
         return False
 
@@ -617,7 +772,7 @@ class _Tester:
     def _play(self) -> None:
         points = points_for_mode(self.config.mode, self.duration)
         if not points:
-            self.playback_failures.append("Duration is not a finite video")
+            self._fail_playback("Duration is not a finite video")
             return
         if self.config.mode == "full":
             self.clock.event("Playing the entire video")
@@ -633,7 +788,7 @@ class _Tester:
                 try:
                     seek_seconds = self._seek(point.seconds)
                 except _Fail as exc:
-                    self.playback_failures.append(str(exc))
+                    self._fail_playback(str(exc))
                     return
                 self.clock.event("Seek completed")
             else:
@@ -659,9 +814,9 @@ class _Tester:
         if result in {None, "playing"} or (state and not state["paused"] and not state["ended"]):
             return True
         if state and state["errorCode"]:
-            self.playback_failures.append(format_media_error(state["errorCode"], state["errorMessage"]))
+            self._fail_playback(format_media_error(state["errorCode"], state["errorMessage"]))
             return False
-        self.playback_failures.append(f"Playback did not start: {result}")
+        self._fail_playback(f"Playback did not start: {result}")
         return False
 
     def _seek(self, target: float) -> float:
@@ -707,7 +862,7 @@ class _Tester:
         assert self.page is not None
         state = self._state()
         if state is None:
-            self.playback_failures.append("Video element disappeared")
+            self._fail_playback("Video element disappeared")
             return False
         baseline = state["currentTime"] or 0.0
         base_frames = state["frames"] or 0
@@ -733,10 +888,10 @@ class _Tester:
             state = self._state()
             self._drain_events()
             if state is None:
-                self.playback_failures.append("Video element disappeared")
+                self._fail_playback("Video element disappeared")
                 return False
             if state["errorCode"]:
-                self.playback_failures.append(format_media_error(state["errorCode"], state["errorMessage"]))
+                self._fail_playback(format_media_error(state["errorCode"], state["errorMessage"]))
                 return False
             self._maybe_log_size(state)
             if self.config.debug and now - last_debug >= 1.0:
@@ -744,7 +899,7 @@ class _Tester:
                 last_debug = now
             if now - last_progress > self.config.timeout:
                 self._dump_timeout(state)
-                self.playback_failures.append(self._stall_message(state))
+                self._fail_playback(self._stall_message(state))
                 return False
             if state["seeking"]:
                 continue
@@ -782,7 +937,7 @@ class _Tester:
             presented, decoded = _frame_delta(state, base_frames, base_decoded)
             if point.play_to_end:
                 if ended and advanced + 0.05 < 0.2:
-                    self.playback_failures.append(f"Ended at {current:.1f} seconds without playback")
+                    self._fail_playback(f"Ended at {current:.1f} seconds without playback")
                     return False
                 if ended and advanced + 0.15 >= needed:
                     self._log_advance(advanced, presented, decoded, state)
@@ -852,12 +1007,12 @@ class _Tester:
 
     def _frames_ok(self, state: dict, presented: int, decoded: int | None) -> bool:
         if state["videoWidth"] <= 0 or state["videoHeight"] <= 0:
-            self.playback_failures.append(f"Video dimensions are {state['videoWidth']}x{state['videoHeight']}")
+            self._fail_playback(f"Video dimensions are {state['videoWidth']}x{state['videoHeight']}")
             return False
         if state["hasFrameCallback"] or state["hasQuality"]:
             decoded_ok = decoded is not None and decoded > 0
             if presented <= 0 and not decoded_ok:
-                self.playback_failures.append("Playback time advanced but no video frames were presented")
+                self._fail_playback("Playback time advanced but no video frames were presented")
                 return False
         return True
 
@@ -892,7 +1047,7 @@ class _Tester:
             message = hit.message()
             if self.playback_failures:
                 if message not in self.playback_failures:
-                    self.playback_failures.append(message)
+                    self._fail_playback(message)
             else:
                 recovered = f"Recovered {message}"
                 if recovered not in warnings:
@@ -914,12 +1069,112 @@ class _Tester:
             }
             for hit in self.hits
         ]
+        try:
+            self._remember_diagnostics(failed=bool(failures))
+        except Exception as exc:
+            self.clock.trace(f"diagnostics failed: {exc}")
         if self.result.status == "fail":
             self._capture()
+        self._frozen_requests = []
+        self._page_html = None
+        self.page_snapshot = None
+        self.console_messages.clear()
+        self.js_exceptions.clear()
         return self.result
+
+    def _remember_diagnostics(self, *, failed: bool) -> None:
+        """Copy the network log, and on a failure the page, before the context closes."""
+        now = time.monotonic()
+        if failed:
+            self.network.freeze(now)
+            self._collect_page()
+        view = self.network.view(now)
+        if not failed:
+            view = dict(view)
+            view["outstanding"] = []
+        self._frozen_requests = list(view.get("requests") or [])
+        browser = self.page_snapshot or {}
+        info = browser.get("info") if isinstance(browser.get("info"), dict) else None
+        page_url = ""
+        title = ""
+        html = browser.get("html") if isinstance(browser.get("html"), str) else ""
+        if info:
+            page_url = redact_url(str(info.get("url") or ""))
+            title = str(info.get("title") or "")
+            info = dict(info)
+            info["url"] = page_url
+            if isinstance(info.get("video"), dict) and info["video"].get("currentSrc"):
+                info["video"] = dict(info["video"])
+                info["video"]["currentSrc"] = redact_url(str(info["video"]["currentSrc"]))
+        challenge = cloudflare_challenge(
+            requests=self._frozen_requests,
+            title=title,
+            page_url=page_url,
+            html=html or "",
+        )
+        phase = None
+        if failed:
+            phase = (self.failure_phase or self.phase) if self.playback_failures else "captions"
+        finished = datetime.now().astimezone()
+        browser_errors = sum(1 for item in self.console_messages if item.get("type") == "error")
+        browser_warnings = sum(1 for item in self.console_messages if item.get("type") == "warning")
+        self.result.diagnostics = compact_diagnostics(
+            view,
+            video_id=self.item.identifier,
+            phase=phase,
+            started_at=self.wall_start.isoformat(timespec="seconds"),
+            finished_at=finished.isoformat(timespec="seconds"),
+            challenge=challenge,
+            browser_errors=browser_errors,
+            browser_warnings=browser_warnings,
+            js_exceptions=len(self.js_exceptions),
+        )
+        self._browser_document = browser_snapshot(info, error=browser.get("error"))
+        self._console_snapshot = list(self.console_messages)
+        self._exception_snapshot = list(self.js_exceptions)
+        self._page_html = html or None
+        self._page_html_error = browser.get("error")
+
+    def _collect_page(self) -> None:
+        """Best-effort page read. A timeout here is recorded and then ignored."""
+        info = None
+        html = None
+        error = None
+        if self.page is None:
+            self.page_snapshot = {"info": None, "html": None, "error": "page already closed"}
+            return
+        try:
+            self.page.set_default_timeout(3000)
+        except Exception as exc:
+            self.page_snapshot = {"info": None, "html": None, "error": _clip_error(exc)}
+            return
+        try:
+            try:
+                info = self.page.evaluate(PAGE_DIAG_JS)
+            except Exception as exc:
+                error = _clip_error(exc)
+            try:
+                html = self.page.evaluate(
+                    "() => document.documentElement ? document.documentElement.outerHTML : ''"
+                )
+            except Exception as exc:
+                html_error = _clip_error(exc)
+                error = f"{error}; html: {html_error}" if error else html_error
+        finally:
+            try:
+                self.page.set_default_timeout(int(self.config.timeout * 1000))
+            except Exception:
+                pass
+        if not isinstance(info, dict):
+            info = None
+        if not isinstance(html, str):
+            html = None
+        self.page_snapshot = {"info": info, "html": html, "error": error}
 
     def _capture(self) -> None:
         from pathlib import Path
+
+        import json
 
         directory = Path(self.config.artifacts)
         directory.mkdir(parents=True, exist_ok=True)
@@ -932,6 +1187,43 @@ class _Tester:
         self.session.names.add(name)
         screenshot = directory / f"{name}.png"
         log_path = directory / f"{name}.log"
+        json_path = directory / f"{name}.json"
+        html_path = directory / f"{name}.html"
+        try:
+            document = failure_document(
+                identification={
+                    "id": self.item.identifier,
+                    "index": self.item.index,
+                    "feed_id": self.item.feed_id,
+                    "title": self.item.title,
+                    "url": redact_url(self.item.url),
+                    "elapsed_seconds": round(self.result.elapsed, 3),
+                    "timeout_seconds": self.config.timeout,
+                },
+                failures=self.result.failures,
+                warnings=self.result.warnings,
+                diagnostics=self.result.diagnostics or {},
+                requests=self._frozen_requests,
+                browser=getattr(self, "_browser_document", browser_snapshot(None, error="page was not read")),
+                console=getattr(self, "_console_snapshot", []),
+                exceptions=getattr(self, "_exception_snapshot", []),
+            )
+            json_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+            self.result.diagnostics_path = display_path(json_path)
+        except Exception as exc:
+            self.clock.trace(f"diagnostics json failed: {exc}")
+        try:
+            html_path.write_text(
+                page_html(
+                    getattr(self, "_page_html", None),
+                    error=getattr(self, "_page_html_error", None),
+                    redact=redact_text,
+                ),
+                encoding="utf-8",
+            )
+            self.result.page_path = display_path(html_path)
+        except Exception as exc:
+            self.clock.trace(f"page html failed: {exc}")
         if self.page is not None:
             try:
                 self.page.screenshot(path=str(screenshot), timeout=5000)
@@ -942,6 +1234,7 @@ class _Tester:
             f"url: {redact_url(self.item.url)}",
             f"title: {self.item.title}",
             "status: fail",
+            f"phase: {(self.result.diagnostics or {}).get('phase') or ''}",
             f"origins: {', '.join(self.session.origins)}",
             f"header: {QA_HEADER}: {QA_HEADER_VALUE}",
             format_cache_line(self.result.cache) or "cache: CF-Cache-Status was not seen",
@@ -1009,6 +1302,19 @@ def _moved(state: dict, base_frames: int, base_decoded: int | None) -> bool:
     if presented > 0 or (decoded is not None and decoded > 0):
         return True
     return bool(state.get("videoWidth")) and bool(state.get("currentTime"))
+
+
+def _request_key(request) -> str:
+    impl = getattr(request, "_impl_obj", None)
+    guid = getattr(impl, "_guid", None) if impl is not None else None
+    if guid:
+        return str(guid)
+    return f"id:{id(request)}"
+
+
+def _clip_error(exc: BaseException) -> str:
+    text = str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__
+    return text[:300]
 
 
 def _format_state(state: dict) -> str:
