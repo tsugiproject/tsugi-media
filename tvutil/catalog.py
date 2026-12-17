@@ -232,6 +232,16 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
         caption = folder.path / caption_rel(rel)
         if not caption.is_file():
             findings.append(Finding("captions", rel, "no captions file; Tsugi Video will transcribe"))
+        else:
+            caption_size = as_int(entry.get("caption_media_size"))
+            if caption_size is not None and caption_size != disk_size:
+                findings.append(
+                    Finding(
+                        "captions",
+                        rel,
+                        f"caption_media_size {caption_size}; file is {disk_size}; tv captions will transcribe again",
+                    )
+                )
     for rel in on_disk:
         if rel not in entries:
             findings.append(Finding("new", rel, "in the folder, not in media.yaml"))

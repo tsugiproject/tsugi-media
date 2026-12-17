@@ -54,7 +54,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 
 | Command | What it does |
 | --- | --- |
-| `tv check` | Videos missing from `media.yaml`, entries with no file, size mismatches, duplicate keys. A missing caption is reported and is not a failure. |
+| `tv check` | Videos missing from `media.yaml`, entries with no file, size mismatches, duplicate keys. A missing caption, or a caption made for a different file size, is reported and is not a failure. |
 | `tv check --hashes` | Also recompute sha256. Slow on a full lecture. |
 | `tv init` | Add an entry for every video the file does not already name. Dry run. |
 | `tv init --apply` | Write those entries. Existing titles and keys are left as they are. |
@@ -62,8 +62,8 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv meta` | Show size, sha256, and duration that differ from the files, and a blank logical_key. A matching size is not re-hashed. |
 | `tv meta --apply` | Write that metadata. Titles, tags, descriptions, and every other field stay put. A logical_key that is already set is not replaced. |
 | `tv meta --all --apply` | Re-hash every file. |
-| `tv captions` | List videos that still need `captions/<same-path>.vtt`. |
-| `tv captions --apply` | Transcribe those with whisper-cli. |
+| `tv captions` | List videos that still need `captions/<same-path>.vtt`, and videos whose file size no longer matches `caption_media_size`. |
+| `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper` on the entry. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |
 | `tv captions --apply --force` | Replace captions that already exist. |
 | `tv describe` | List videos whose caption transcript can draft a title and description. |
@@ -71,7 +71,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv describe --apply --only 2026-11-16-Week12.m4v` | One file. |
 | `tv describe --apply --force` | Replace `title_ai`, `description_ai`, and `tags_ai` when they are already set. |
 | `tv all` | Run init, meta, captions, and describe. Dry run. |
-| `tv all --apply` | Write the catalog, transcribe videos that have no captions, and draft titles. |
+| `tv all --apply` | Write the catalog, transcribe videos that need captions, and draft titles. |
 | `tv qa URL` | Play each video in a published JSON catalog. No local folder. |
 
 `init` builds `logical_key` the same way Tsugi Video does when the key is blank: drop the suffix, turn every other non-letter and non-number into `_`. `lesson-01/hello.mp4` becomes `lesson_01_hello`. Change the key in `media.yaml` when you want a shorter public id such as `DJF26_12`.
@@ -79,6 +79,8 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 ## Captions and cleanup
 
 Finished WebVTT goes to `captions/` with the same folders and file name as the video. Tsugi Video reads that file and does not transcribe again. `.srt` and `.txt` are written next to it.
+
+`tv captions --apply` stores three fields on the entry. `caption_media_size` is the media file's size in bytes when the caption was made. `caption_at` is that day's date. `caption_by` is `whisper` for a caption this tool made. A later run transcribes again when the file's size differs from `caption_media_size`. A caption that has no stored size is left alone, so an existing Rev caption is not replaced just because the field is new. To track one of those, set `caption_media_size` to the file's current size, `caption_at` to the date, and `caption_by` to `rev`.
 
 Vocabulary is one term per line. Replacement rules are `incorrect => correct`. Tabs are an error. The files live in `whisper/` (or next to `media.yaml`) and their names contain `whisper-vocabulary` or `whisper-replacements`. `course_hint` is first in the Whisper prompt. Terms that would overflow the prompt are dropped from the end.
 

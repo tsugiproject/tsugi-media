@@ -220,6 +220,9 @@ _ENTRY_FIRST = (
     "sha256",
     "duration",
     "duration_text",
+    "caption_media_size",
+    "caption_at",
+    "caption_by",
 )
 
 

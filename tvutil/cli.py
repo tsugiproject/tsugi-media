@@ -37,9 +37,12 @@ def main(argv: list[str] | None = None) -> int:
     meta.add_argument("--all", action="store_true", help="Re-hash every file, even when the size matches.")
     meta.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
-    captions = sub.add_parser("captions", help="Transcribe into captions/ so Tsugi Video skips Whisper")
+    captions = sub.add_parser(
+        "captions",
+        help="Transcribe into captions/. Again when the media file size has changed",
+    )
     _folder_arg(captions)
-    captions.add_argument("--apply", action="store_true", help="Run Whisper. The default lists what it would do.")
+    captions.add_argument("--apply", action="store_true", help="Run Whisper and record caption_media_size, caption_at, and caption_by. The default lists what it would do.")
     captions.add_argument("--force", action="store_true", help="Replace a captions file that already exists.")
     captions.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
@@ -125,7 +128,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{state}  {rel}")
             print("\nDry run. Pass --apply to transcribe.")
             return 0
-        failures = transcribe(folder, only=args.only, force=args.force)
+        failures, wrote = transcribe(folder, only=args.only, force=args.force)
+        if wrote:
+            save(folder)
+            print(f"Wrote {folder.yaml_path}")
         return 1 if failures else 0
     if args.cmd == "describe":
         if not folder.exists:
@@ -248,7 +254,8 @@ def _all(folder, *, apply: bool) -> int:
     """Init, then meta, then captions, then describe.
 
     A dry run lists every step. --apply writes the catalog, transcribes videos
-    that have no captions, and drafts titles from transcripts that are ready.
+    that have no captions or whose media file changed size since the caption
+    was made, and drafts titles from transcripts that are ready.
     """
     init_notes = add_missing(folder, hint=None)
     meta_notes = apply_meta(folder, only=[], everything=False)
@@ -298,7 +305,11 @@ def _all(folder, *, apply: bool) -> int:
     failures = 0
     if need_captions:
         print("\ncaptions")
-        failures += transcribe(folder, only=[], force=False)
+        caption_failures, wrote_captions = transcribe(folder, only=[], force=False)
+        failures += caption_failures
+        if wrote_captions:
+            save(folder)
+            print(f"Wrote {folder.yaml_path}")
     if need_drafts:
         print("\ndescribe")
         draft_failures, wrote = describe(

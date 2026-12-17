@@ -1,8 +1,9 @@
 """Transcribe a folder into captions/ paths Tsugi Video already understands.
 
 lesson/clip.m4v is written to captions/lesson/clip.vtt. A video that already
-has that file is left alone. Tsugi Video publishes the file and
-does not run Whisper again.
+has that file is left alone, unless caption_media_size is set and the media
+file is no longer that size. Tsugi Video publishes the file and does not run
+Whisper again.
 """
 
 from __future__ import annotations
@@ -12,16 +13,23 @@ import re
 import shutil
 import subprocess
 import tempfile
+from datetime import date
 from pathlib import Path
 
-from tvutil.catalog import Folder, caption_rel, text_of, videos_in
+from tvutil.catalog import Folder, as_int, caption_rel, entry_map, text_of, videos_in
 
 PROMPT_LIMIT = 224
 VOCAB_PREFIX = ". Technical vocabulary: "
 
 
 def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str]]:
-    """Return (relative video, caption state) for each selected video."""
+    """Return (relative video, caption state) for each selected video.
+
+    A caption file is kept when it exists, unless --force is set or
+    caption_media_size is set and the media file is a different size.
+    A caption with no stored size is kept. That size is written the next
+    time Whisper runs.
+    """
     rows: list[tuple[str, str]] = []
     wanted = set(only)
     names = list(folder.entries) if folder.entries else videos_in(folder.path)
@@ -32,15 +40,27 @@ def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str
         if not path.is_file():
             rows.append((rel, "missing"))
             continue
-        caption = folder.path / caption_rel(rel)
-        if caption.is_file() and not force:
-            rows.append((rel, "have " + caption_rel(rel)))
+        dest = caption_rel(rel)
+        caption = folder.path / dest
+        disk_size = path.stat().st_size
+        stored = stored_caption_size(folder, rel)
+        stale = stored is not None and stored != disk_size
+        if caption.is_file() and not force and not stale:
+            rows.append((rel, "have " + dest))
             continue
-        rows.append((rel, "transcribe -> " + caption_rel(rel)))
+        state = "transcribe -> " + dest
+        if stale:
+            state += f"  size {stored} -> {disk_size}"
+        rows.append((rel, state))
     return rows
 
 
-def transcribe(folder: Folder, *, only: list[str], force: bool) -> int:
+def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bool]:
+    """Run Whisper for videos plan() would transcribe.
+
+    Returns ``(failures, wrote)``. ``wrote`` is true when an entry gained
+    caption_media_size, caption_at, and caption_by.
+    """
     whisper = shutil.which(os.environ.get("WHISPER") or "whisper-cli")
     if whisper is None:
         raise SystemExit("whisper-cli is not on PATH. Install whisper-cpp, or set WHISPER.")
@@ -75,6 +95,7 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> int:
     rules = load_rules(rules_paths)
     supports_prompt = _supports_prompt(whisper)
     failures = 0
+    wrote = False
     for rel, state in plan(folder, only=only, force=force):
         if state == "missing":
             print(f"miss  {rel}")
@@ -89,7 +110,37 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> int:
         except SystemExit as exc:
             print(f"fail  {rel}  {exc}")
             failures += 1
-    return failures
+            continue
+        if note_caption(folder, rel, by="whisper"):
+            wrote = True
+    return failures, wrote
+
+
+def stored_caption_size(folder: Folder, rel: str) -> int | None:
+    """Byte size of the media file when its caption was made, if we stored one."""
+    raw = folder.entries.get(rel) if isinstance(folder.entries, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    return as_int(raw.get("caption_media_size"))
+
+
+def note_caption(folder: Folder, rel: str, *, by: str) -> bool:
+    """Record who captioned this video, when, and how big the media file was.
+
+    Returns false when the video is not an entry in media.yaml. The caption
+    files are still written; there is just nowhere to store the three fields.
+    """
+    if rel not in folder.entries:
+        return False
+    entry = entry_map(folder.entries[rel], rel)
+    source = folder.path / rel
+    entry["caption_media_size"] = source.stat().st_size
+    entry["caption_at"] = date.today().isoformat()
+    entry["caption_by"] = by
+    folder.entries[rel] = entry
+    size = entry["caption_media_size"]
+    print(f"      caption_by {by}  caption_at {entry['caption_at']}  caption_media_size {size}")
+    return True
 
 
 def build_prompt(folder: Folder) -> tuple[str, int, int]:

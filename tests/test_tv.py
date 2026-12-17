@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tvutil.captions import apply_rules, load_rules
+from datetime import date
+
+from tvutil.captions import apply_rules, load_rules, note_caption, plan as caption_plan
 from tvutil.catalog import (
     add_missing,
     apply_meta,
@@ -158,6 +160,57 @@ class FolderTests(unittest.TestCase):
             kept = open_folder(folder).entries["01-Intro/01-Intro-A.m4v"]
             self.assertEqual(kept["logical_key"], "01_Intro_01_Intro_A")
             self.assertEqual(kept["tags"], "python, py4e")
+
+    def test_caption_plan_reruns_when_the_media_file_changes_size(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "clip.m4v"
+            clip.write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    size: 11\n"
+                "    caption_media_size: 11\n"
+                "    caption_at: '2026-01-01'\n"
+                "    caption_by: rev\n",
+                encoding="utf-8",
+            )
+            opened = open_folder(folder)
+            self.assertEqual(caption_plan(opened, only=[], force=False), [("clip.m4v", "have captions/clip.vtt")])
+            findings = check_folder(opened, hashes=False)
+            self.assertEqual(problems(findings), [])
+            self.assertEqual(findings, [])
+
+            clip.write_bytes(b"not a video!")
+            opened.entries["clip.m4v"]["size"] = clip.stat().st_size
+            stale = caption_plan(opened, only=[], force=False)
+            self.assertEqual(stale, [("clip.m4v", "transcribe -> captions/clip.vtt  size 11 -> 12")])
+            noted = check_folder(opened, hashes=False)
+            self.assertEqual(problems(noted), [])
+            self.assertEqual(len(noted), 1)
+            self.assertEqual(noted[0].kind, "captions")
+            self.assertIn("caption_media_size 11", noted[0].detail)
+            self.assertIn("file is 12", noted[0].detail)
+
+            fresh = open_folder(folder)
+            fresh.entries["clip.m4v"].pop("caption_media_size")
+            self.assertEqual(
+                caption_plan(fresh, only=[], force=False),
+                [("clip.m4v", "have captions/clip.vtt")],
+            )
+            self.assertTrue(note_caption(fresh, "clip.m4v", by="whisper"))
+            entry = fresh.entries["clip.m4v"]
+            self.assertEqual(entry["caption_media_size"], 12)
+            self.assertEqual(entry["caption_at"], date.today().isoformat())
+            self.assertEqual(entry["caption_by"], "whisper")
+            text = dumps([], fresh.doc)
+            self.assertLess(text.index("caption_media_size"), text.index("caption_at"))
+            self.assertLess(text.index("caption_at"), text.index("caption_by"))
+            self.assertLess(text.index("size:"), text.index("caption_media_size"))
 
     def test_replacements_leave_timestamps_alone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
