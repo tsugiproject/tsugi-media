@@ -1,0 +1,118 @@
+# Folders
+
+One folder is one collection. It holds the videos, `media.yaml` beside them, and optional captions. Upload that folder to Tsugi Video. There is no course site in this repo.
+
+Install the tools once, from this repo, with `bin/install-macos.sh`. That links `tv` into `~/bin`. Each collection then has its own `media.env`.
+
+## Layout
+
+```
+SX64-2026-Fall-Media/
+  media.env
+  media.yaml
+  2026-11-16-Week12.m4v
+  12-HTTP/12-HTTP-A.m4v
+  captions/2026-11-16-Week12.vtt
+  captions/2026-11-16-Week12.srt
+  captions/2026-11-16-Week12.txt
+  captions/12-HTTP/12-HTTP-A.vtt
+  whisper/dj4e-whisper-vocabulary.txt
+  whisper/dj4e-whisper-replacements.txt
+  archive/
+```
+
+Videos can sit in the collection or in subfolders. The extensions `tv` reads are `.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, `.avi`, `.mpg`, and `.mpeg`. Names that start with `.` are skipped.
+
+`captions/` mirrors the video path. `12-HTTP/12-HTTP-A.m4v` is captioned at `captions/12-HTTP/12-HTTP-A.vtt`. The `.srt` and `.txt` sit next to the WebVTT. Tsugi Video publishes the `.vtt` and does not transcribe a video that already has one.
+
+`whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Replacements are `incorrect => correct`. A tab in a replacement file is an error. `course_hint` in `media.yaml` is the first line of the Whisper prompt.
+
+`archive/` at the top of the collection is ignored, so a retired video can live there without becoming an entry. A folder named `archive` inside a subfolder is still scanned. `captions/` and `whisper/` are never scanned for videos.
+
+Leave `collection` out of `media.yaml`. Tsugi Video uses the collection you selected on the Upload page.
+
+## media.env
+
+Each collection has a `media.env`. Source it from that folder. It puts `tv` on `PATH` and sets `MEDIA_ROOT`, so the commands use this folder and you can leave the path off:
+
+```bash
+# SX64-2026-Fall-Media/media.env
+export MEDIA_ROOT="/Users/csev/Desktop/teach/sx64-dj/SX64-2026-Fall-Media"
+export PATH="$HOME/bin:$PATH"
+```
+
+```bash
+source /Users/csev/Desktop/teach/sx64-dj/SX64-2026-Fall-Media/media.env
+tv check
+```
+
+Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`. A new shell needs `source` again. A path on the command line overrides `MEDIA_ROOT`.
+
+`LLAMA_MODEL` in the same file points `tv describe` at a GGUF. When it is unset, a single `.gguf` in `~/models` is used.
+
+## A new collection
+
+Drop the videos in, then build `media.yaml` and the captions.
+
+```bash
+source /path/to/SX64-2026-Fall-Media/media.env
+tv check
+tv init
+tv init --apply --hint 'SI 357, Django'
+```
+
+`tv init` is a dry run until `--apply`. Each new file gets an entry: `logical_key`, a title taken from the file name plus the length, `size`, `sha256`, and duration when `ffprobe` can read it. A file already named in `media.yaml` is left as it is, including its title and key.
+
+`logical_key` is the public id. `12-HTTP/12-HTTP-A.m4v` becomes `12_HTTP_12_HTTP_A`. Edit the key in `media.yaml` when you want a shorter id such as `DJF26_12`. The key has to be unique inside the file, and it can use only letters, numbers, and `._-`.
+
+Then captions, then a title draft. Keep a lecture to about 30 minutes when you want `tv describe` to draft from it. Whisper will still transcribe a longer recording. Omit `--apply` first when you want the list of what would run.
+
+```bash
+tv captions
+tv captions --apply
+tv describe
+tv describe --apply
+```
+
+`tv all` is those steps in order: init, meta, captions, describe. `tv all --apply` writes the catalog, transcribes videos that need captions, and drafts titles that are still blank.
+
+## A video you re-recorded
+
+Replace the file in place and keep the same path. The entry, the `logical_key`, and the caption path all stay tied to that name. A new filename is a new video: `tv init` adds it, and the old name shows up as missing.
+
+`tv check` then reports two things. The byte size in `media.yaml` no longer matches the file, and that is a failure. When `caption_media_size` is set and no longer matches, the caption is reported too, and that line is a warning. The catalog can match the files while the caption is still stale.
+
+Refresh the file's metadata, including the new length. `tv meta --apply` updates `size` and `sha256` when the size changed, and it leaves a duration that is already stored. `--all` re-reads the length. `--only` keeps that to the file you replaced:
+
+```bash
+tv meta --all --apply --only 2026-11-16-Week12.m4v
+```
+
+Titles, tags, descriptions, and a `logical_key` that is already set stay put.
+
+Generate the new captions. When `caption_media_size` is set and the file's size differs, `tv captions` lists the video as `transcribe` and shows the old size and the new one. `--force` is unnecessary in that case. `--apply` replaces `captions/<same-path>.vtt`, `.srt`, and `.txt`, then sets `caption_media_size` to the new size, `caption_at` to today, and `caption_by` to `whisper`.
+
+```bash
+tv captions
+tv captions --apply --only 2026-11-16-Week12.m4v
+```
+
+A caption with no `caption_media_size` is left alone, so a Rev caption is not replaced just because the video file changed. To have Whisper replace it:
+
+```bash
+tv captions --apply --force --only 2026-11-16-Week12.m4v
+```
+
+To keep a caption you made elsewhere and start tracking it, set `caption_media_size` to the file's current size, `caption_at` to the date, and `caption_by` to `rev`. A later size change will then show up in `tv check` and `tv captions`.
+
+Your title, description, and tags stay. A new draft is written to `title_ai`, `description_ai`, and `tags_ai`. If those drafts are already filled, pass `--force` or the run skips the video. Run this after `tv meta --all`, so the clock on the title is the new length, as in `Owned rows (7:54)`.
+
+```bash
+tv describe --apply --force --only 2026-11-16-Week12.m4v
+```
+
+Copy a draft into `title`, `description`, or `tags` when you want that text to be the one Tsugi Video shows.
+
+`tv all --apply` does the safe half of this on its own: it updates `size` and `sha256`, and it transcribes again when `caption_media_size` is stale. It leaves a stored duration alone, and it leaves a finished title draft alone. Use the `--only` commands above when the new recording should also get a new length and a new draft.
+
+Upload the folder again when `media.yaml` and `captions/` match the new file. Tsugi Video reads the `.vtt` that is already there.

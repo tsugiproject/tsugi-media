@@ -18,6 +18,8 @@ SX64-2026-Fall-Media/
 
 `collection` is left out of `media.yaml`. Tsugi Video uses the collection you selected on the Upload page.
 
+[docs/folders.md](docs/folders.md) is the walkthrough: a new collection, and a video you re-recorded.
+
 ## Setup
 
 On macOS, from this repo:
@@ -59,9 +61,9 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv init` | Add an entry for every video the file does not already name. Dry run. |
 | `tv init --apply` | Write those entries. Existing titles and keys are left as they are. |
 | `tv init --apply --hint 'SI 357, Django'` | Also set `course_hint`, which Whisper uses as its prompt. |
-| `tv meta` | Show size, sha256, and duration that differ from the files, and a blank logical_key. A matching size is not re-hashed. |
+| `tv meta` | Show a size or sha256 that differs from the file, a missing duration, and a blank logical_key. A matching size is not re-hashed. A duration that is already stored is left as it is. |
 | `tv meta --apply` | Write that metadata. Titles, tags, descriptions, and every other field stay put. A logical_key that is already set is not replaced. |
-| `tv meta --all --apply` | Re-hash every file. |
+| `tv meta --all --apply` | Re-hash every file and refresh duration. `--only` limits that to one video. |
 | `tv captions` | List videos that still need `captions/<same-path>.vtt`, and videos whose file size no longer matches `caption_media_size`. |
 | `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper` on the entry. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |
