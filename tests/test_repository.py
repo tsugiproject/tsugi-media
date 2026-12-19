@@ -12,6 +12,7 @@ from tvutil.repository import (
     ArchiveError,
     ManifestConflict,
     ManifestInvalid,
+    DescribeError,
     RepositoryError,
     accept_replacements,
     add_discovered,
@@ -27,6 +28,7 @@ from tvutil.repository import (
     is_dirty,
     missing_files,
     open_repository,
+    generate_ai_text,
     refresh_metadata,
     save_repository,
     set_collection_field,
@@ -439,6 +441,16 @@ class ArchiveTests(unittest.TestCase):
             self.assertNotEqual(entry["sha256"], "abc")
             rows = {row.rel: row for row in inventory(loaded)}
             self.assertNotIn("size mismatch", rows["week/intro.m4v"].status)
+
+    def test_generate_ai_text_needs_caption_txt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            repo = open_repository(folder)
+            with self.assertRaises(DescribeError) as raised:
+                generate_ai_text(repo, "week/intro.m4v")
+            self.assertIn("captions/week/intro.txt", str(raised.exception))
+            self.assertEqual(repo.folder.entries["week/intro.m4v"]["title"], "Intro")
 
 
 if __name__ == "__main__":

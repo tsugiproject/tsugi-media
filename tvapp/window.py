@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from tvutil.repository import (
     ArchiveError,
     CaptionError,
+    DescribeError,
     ManifestConflict,
     ManifestInvalid,
     MediaItem,
@@ -44,6 +45,7 @@ from tvutil.repository import (
     discovered_files,
     inventory,
     is_dirty,
+    generate_ai_text,
     make_captions,
     missing_files,
     open_repository,
@@ -54,7 +56,9 @@ from tvutil.repository import (
     validate_save,
     video_path,
     caption_path,
+    transcript_path,
 )
+from tvapp.qt_bootstrap import theme_colors
 from tvapp.editor import DetailsEditor
 
 COLUMNS = ("Name", "Key", "Title", "Duration", "Video", "Captions", "In manifest", "Status")
@@ -66,13 +70,11 @@ KIND_FOLDER = "folder"
 KIND_FILE = "file"
 COLLECTION_REL = "."
 
-COLOR_PROBLEM = QColor("#f8d0d0")
-COLOR_WARNING = QColor("#fff1c9")
-COLOR_NEW = QColor("#d9e8fb")
-COLOR_ARCHIVED = QColor("#e6e6e6")
-COLOR_BAD = QColor("#9b1c1c")
-COLOR_WARN = QColor("#8a5a00")
 CLEAR_BRUSH = QBrush()
+
+
+def _status_color(name: str) -> QColor:
+    return QColor(theme_colors()[name])
 
 
 class MainWindow(QMainWindow):
@@ -103,6 +105,7 @@ class MainWindow(QMainWindow):
 
         self.act_save = QAction("Save", self)
         self.act_save.setShortcut("Ctrl+S")
+        self.act_save.setToolTip("Save unsaved changes to media.yaml")
         self.act_save.triggered.connect(self.save)
 
         self.act_revert = QAction("Revert", self)
@@ -135,6 +138,9 @@ class MainWindow(QMainWindow):
 
         self.act_make_captions = QAction("Make Captions", self)
         self.act_make_captions.triggered.connect(self.make_selected_captions)
+
+        self.act_ai_text = QAction("Generate AI Text", self)
+        self.act_ai_text.triggered.connect(self.generate_selected_ai_text)
 
         self.act_play = QAction("Play Video", self)
         self.act_play.triggered.connect(self.play_video)
@@ -177,11 +183,12 @@ class MainWindow(QMainWindow):
         media_menu.addSeparator()
         media_menu.addAction(self.act_add)
         media_menu.addAction(self.act_add_all)
-        media_menu.addAction(self.act_archive)
         media_menu.addAction(self.act_unarchive)
         media_menu.addAction(self.act_replace)
         media_menu.addAction(self.act_metadata)
         media_menu.addAction(self.act_make_captions)
+        media_menu.addAction(self.act_ai_text)
+        media_menu.addAction(self.act_archive)
         media_menu.addSeparator()
         media_menu.addAction(self.act_play)
         media_menu.addAction(self.act_caption)
@@ -202,12 +209,6 @@ class MainWindow(QMainWindow):
         bar.addAction(self.act_refresh)
         bar.addAction(self.act_validate)
         bar.addAction(self.act_add)
-        bar.addAction(self.act_archive)
-        bar.addAction(self.act_unarchive)
-        bar.addAction(self.act_replace)
-        bar.addAction(self.act_metadata)
-        bar.addAction(self.act_make_captions)
-        bar.addAction(self.act_play)
         self.addToolBar(bar)
 
     def _build_body(self) -> None:
@@ -267,6 +268,7 @@ class MainWindow(QMainWindow):
         self.editor.replace_requested.connect(self.replace_selected)
         self.editor.metadata_requested.connect(self.refresh_selected_metadata)
         self.editor.captions_requested.connect(self.make_selected_captions)
+        self.editor.ai_text_requested.connect(self.generate_selected_ai_text)
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.addWidget(self.tree)
@@ -372,8 +374,8 @@ class MainWindow(QMainWindow):
         except ManifestInvalid as exc:
             QMessageBox.warning(self, "Cannot save", str(exc))
             return
-        self._update_chrome()
         self._selection_changed()
+        self._update_chrome()
         if wrote:
             self.statusBar().showMessage(f"Saved {self.repo.name}")
         else:
@@ -475,15 +477,12 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Archive folder missing",
-                "Set MEDIA_ARCHIVE on the collection page, then Save.",
+                "Set MEDIA_ARCHIVE on the collection page first.",
             )
             return
-        dest_dir = root / Path(item.rel).parent
         if not self._ask(
             "Archive video",
-            f"Move {item.rel} and its captions into:\n{dest_dir}\n\n"
-            "The file names get today's date. The media.yaml entry stays, marked archived, "
-            "so the same path can take the next recording.",
+            f"Are you sure you want to archive {item.rel}?",
         ):
             return
         try:
@@ -493,7 +492,7 @@ class MainWindow(QMainWindow):
             return
         self.reload_table(select=[item.rel], reveal=False)
         self._update_chrome()
-        self.statusBar().showMessage(f"Archived {item.rel} to {moved.video}")
+        self.statusBar().showMessage(f"Archived {item.rel} to {moved.video}. Saved media.yaml.")
 
     def unarchive_selected(self) -> None:
         if self.repo is None:
@@ -519,7 +518,7 @@ class MainWindow(QMainWindow):
             return
         self.reload_table(select=[item.rel], reveal=False)
         self._update_chrome()
-        self.statusBar().showMessage(f"Restored {restored.video}")
+        self.statusBar().showMessage(f"Restored {restored.video}. Saved media.yaml.")
 
     def replace_selected(self) -> None:
         if self.repo is None:
@@ -556,7 +555,7 @@ class MainWindow(QMainWindow):
             return
         self.reload_table(select=[dest_rel], reveal=False)
         self._update_chrome()
-        self.statusBar().showMessage(f"Replaced {item.rel} with {dest_rel}")
+        self.statusBar().showMessage(f"Replaced {item.rel} with {dest_rel}. Saved media.yaml.")
 
     def refresh_selected_metadata(self) -> None:
         item = self._selected_live_item("Select a video to refresh metadata")
@@ -568,7 +567,8 @@ class MainWindow(QMainWindow):
         def work() -> str:
             assert self.repo is not None
             notes = refresh_metadata(self.repo, rel)
-            return notes[0] if notes else f"ok    {rel}"
+            detail = notes[0] if notes else f"ok    {rel}"
+            return f"{detail}. Saved media.yaml."
 
         self._start_job(f"Refreshing metadata for {rel}…", work)
 
@@ -592,9 +592,37 @@ class MainWindow(QMainWindow):
 
         def work() -> str:
             assert self.repo is not None
-            return make_captions(self.repo, rel, force=force)
+            caption = make_captions(self.repo, rel, force=force)
+            return f"Wrote {caption}. Saved media.yaml."
 
         self._start_job(f"Making captions for {rel}…", work)
+
+    def generate_selected_ai_text(self) -> None:
+        item = self._selected_live_item("Select a video to draft AI text")
+        if item is None or self.repo is None:
+            return
+        transcript = transcript_path(self.repo, item.rel)
+        if not transcript.is_file():
+            QMessageBox.information(
+                self,
+                "Generate AI Text",
+                f"Need {transcript.relative_to(self.repo.path)} first. Make captions, then try again.",
+            )
+            return
+        self.editor.apply_pending()
+        rel = item.rel
+        if not self._ask(
+            "Generate AI Text",
+            f"Regenerate the AI title, description, and tags for {rel} from the caption transcript?",
+        ):
+            return
+
+        def work() -> str:
+            assert self.repo is not None
+            title = generate_ai_text(self.repo, rel)
+            return f"AI text for {rel}: {title}. Saved media.yaml."
+
+        self._start_job(f"Generating AI text for {rel}…", work)
 
     def play_video(self) -> None:
         path = self._selected_file(video_path)
@@ -897,11 +925,12 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_reveal)
         menu.addSeparator()
         menu.addAction(self.act_add)
-        menu.addAction(self.act_archive)
         menu.addAction(self.act_unarchive)
         menu.addAction(self.act_replace)
         menu.addAction(self.act_metadata)
         menu.addAction(self.act_make_captions)
+        menu.addAction(self.act_ai_text)
+        menu.addAction(self.act_archive)
         menu.addSeparator()
         menu.addAction(self.act_copy_key)
         menu.addAction(self.act_copy_file)
@@ -1067,11 +1096,11 @@ class MainWindow(QMainWindow):
                 f"{missing} missing files, {new} not in manifest, {state}"
             )
         has_repo = self.repo is not None
-        self.act_save.setEnabled(has_repo)
-        self.act_revert.setEnabled(has_repo)
+        self.act_save.setEnabled(dirty)
+        self.act_revert.setEnabled(dirty)
+        self.act_revert.setVisible(dirty)
         self.act_refresh.setEnabled(has_repo)
         self.act_validate.setEnabled(has_repo)
-        self.act_add.setEnabled(has_repo)
         self.act_add_all.setEnabled(has_repo)
         self._update_archive_actions()
         self.act_play.setEnabled(has_repo)
@@ -1135,15 +1164,33 @@ class MainWindow(QMainWindow):
             self._job.wait(1000)
             self._job = None
 
+    def _can_add_to_manifest(self) -> bool:
+        if self.repo is None:
+            return False
+        current = self.tree.currentItem()
+        if current is None or current.data(0, ROLE_KIND) == KIND_COLLECTION:
+            return False
+        return any(rel not in self.repo.folder.entries for rel in self._selected_rels())
+
     def _update_archive_actions(self) -> None:
         item = self._current_item()
         has_repo = self.repo is not None
-        self.act_archive.setEnabled(has_repo and item is not None and item.video_exists)
+        self.act_add.setEnabled(self._can_add_to_manifest())
+        has_archive = has_repo and archive_root(self.repo) is not None
+        self.act_archive.setVisible(has_archive)
+        self.act_archive.setEnabled(has_archive and item is not None and item.video_exists)
         self.act_unarchive.setEnabled(has_repo and item is not None and item.video_status == "archived")
         self.act_replace.setEnabled(has_repo and item is not None and item.video_status == "archived")
         live = has_repo and item is not None and item.video_exists and item.in_manifest and self._job is None
         self.act_metadata.setEnabled(live)
         self.act_make_captions.setEnabled(live)
+        has_transcript = (
+            live
+            and item is not None
+            and self.repo is not None
+            and transcript_path(self.repo, item.rel).is_file()
+        )
+        self.act_ai_text.setEnabled(has_transcript)
 
 
 class _Job(QThread):
@@ -1157,7 +1204,7 @@ class _Job(QThread):
     def run(self) -> None:
         try:
             self.finished_ok.emit(str(self._work()))
-        except (ArchiveError, CaptionError, ManifestConflict, ManifestInvalid, OSError, RepositoryError) as exc:
+        except (ArchiveError, CaptionError, DescribeError, ManifestConflict, ManifestInvalid, OSError, RepositoryError) as exc:
             self.failed.emit(str(exc))
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -1185,19 +1232,19 @@ def _paint_file(item: QTreeWidgetItem, row: MediaItem) -> None:
     for column in range(len(COLUMNS)):
         item.setForeground(column, CLEAR_BRUSH)
         if row.problem:
-            item.setBackground(column, COLOR_PROBLEM)
+            item.setBackground(column, _status_color("status_problem"))
         elif row.video_status == "archived":
-            item.setBackground(column, COLOR_ARCHIVED)
+            item.setBackground(column, _status_color("status_archived"))
         elif not row.in_manifest:
-            item.setBackground(column, COLOR_NEW)
+            item.setBackground(column, _status_color("status_new"))
         elif row.warning or row.caption_status in ("missing", "stale"):
-            item.setBackground(column, COLOR_WARNING)
+            item.setBackground(column, _status_color("status_warning"))
         else:
             item.setBackground(column, CLEAR_BRUSH)
     if not row.video_exists and row.video_status != "archived":
-        item.setForeground(4, COLOR_BAD)
+        item.setForeground(4, _status_color("status_bad"))
     if row.caption_status in ("missing", "stale"):
-        item.setForeground(5, COLOR_WARN)
+        item.setForeground(5, _status_color("status_warn"))
     item.setToolTip(0, row.rel)
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
+from tvapp.qt_bootstrap import apply_theme
 from tvapp.window import MainWindow
 
 
@@ -14,6 +15,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     app = QApplication(sys.argv)
+    apply_theme(app)
     app.setApplicationName("Tsugi Media")
     app.setOrganizationName("Tsugi")
     app.setOrganizationDomain("tsugi.org")
