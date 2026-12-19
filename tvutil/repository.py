@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tvutil.captions import transcribe
+from tvutil.describe import describe
 from tvutil.catalog import (
     NEW_FILE_COMMENT,
     Folder,
@@ -86,6 +87,10 @@ class ArchiveError(ValueError):
 
 class CaptionError(RuntimeError):
     """Captions could not be made for the selected video."""
+
+
+class DescribeError(RuntimeError):
+    """AI title, description, and tags could not be drafted."""
 
 
 @dataclass
@@ -716,6 +721,40 @@ def make_captions(repo: Repository, rel: str, *, force: bool = False) -> str:
     return str(caption)
 
 
+def generate_ai_text(repo: Repository, rel: str) -> str:
+    """Draft title, description, and tags from the caption transcript.
+
+    Uses the same llama.cpp path as ``tv describe --apply --force --only``.
+    Existing title, description, and tags stay put; the new draft goes to
+    ``title_ai``, ``description_ai``, and ``tags_ai`` unless those catalog
+    fields are blank.
+    """
+    if rel not in repo.folder.entries:
+        raise DescribeError(f"{rel} is not in media.yaml")
+    transcript = transcript_path(repo, rel)
+    if not transcript.is_file():
+        raise DescribeError(f"Need {transcript.relative_to(repo.path)} before generating AI text")
+    _ensure_tool_path()
+    _apply_llama_model(repo)
+    try:
+        failures, wrote = describe(
+            repo.folder,
+            only=[rel],
+            force=True,
+            model=None,
+            timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
+        )
+    except SystemExit as exc:
+        raise DescribeError(str(exc)) from exc
+    if wrote:
+        save_repository(repo)
+    if failures or not wrote:
+        raise DescribeError(f"AI text was not written for {rel}")
+    entry = entry_map(repo.folder.entries[rel], rel)
+    title = text_of(entry.get("title_ai")) or text_of(entry.get("title"))
+    return title or rel
+
+
 def replace_archived(repo: Repository, rel: str, source: Path) -> str:
     """Copy a replacement video into an archived slot and keep the entry.
 
@@ -932,6 +971,22 @@ def _mark_archived(repo: Repository, rel: str, day: str, dest_video: Path, root:
     entry["archived_at"] = day
     entry["archived_file"] = archived_file
     repo.folder.entries[rel] = entry
+
+
+def _apply_llama_model(repo: Repository) -> None:
+    if os.environ.get("LLAMA_MODEL"):
+        return
+    for line in media_env_text(repo).splitlines():
+        text = line.strip()
+        if text.startswith("export "):
+            text = text[7:].strip()
+        if not text.startswith("LLAMA_MODEL="):
+            continue
+        value = text.split("=", 1)[1].strip().strip('"').strip("'")
+        value = os.path.expandvars(value)
+        if value:
+            os.environ["LLAMA_MODEL"] = value
+        return
 
 
 def _ensure_tool_path() -> None:

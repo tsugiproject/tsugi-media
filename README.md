@@ -6,7 +6,7 @@ Tools for one folder that you upload into [Tsugi Video](https://github.com/csev/
 
 `tv qa` is separate from that folder. It opens a published catalog in Google Chrome and reports which videos actually play. It does not read `MEDIA_ROOT`, `media.env`, or `media.yaml`.
 
-A desktop window for the same folder is in [docs/desktop.md](docs/desktop.md). Install it with `bin/install-app.sh` and launch `bin/tv-media`.
+A desktop window for the same folder is in [docs/desktop.md](docs/desktop.md). Install it with `bin/install-app.sh` and launch `bin/tv-media`. The window uses the [qt_bootstrap](docs/qt-bootstrap.md) theme in `tvapp`.
 
 ```
 SX64-2026-Fall-Media/

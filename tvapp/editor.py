@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -21,14 +22,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from tvutil.repository import (
     ENTRY_BLOCK_FIELDS,
-    ENTRY_INT_FIELDS,
-    ENTRY_TEXT_FIELDS,
     MediaItem,
     Repository,
     archive_root,
+    transcript_path,
     collection_keys,
     collection_values,
     entry_values,
@@ -43,7 +44,31 @@ MODE_NONE = "none"
 MODE_COLLECTION = "collection"
 MODE_FOLDER = "folder"
 MODE_ITEM = "item"
-LONG_ENTRY_FIELDS = ("title", "title_ai", "tags", "tags_ai", "sha256")
+LONG_ENTRY_FIELDS = ("title_ai", "tags", "tags_ai", "sha256")
+AI_HELP = (
+    "Title, description, and tags are the fields Tsugi Video uses. "
+    "They are not updated automatically.\n\n"
+    "Generate AI Text writes drafts into AI title, AI description, and AI tags. "
+    "Copy and paste between the AI fields and the regular fields, then Save."
+)
+ITEM_LEAD_FIELDS = (
+    ("title", "title"),
+    ("title_ai", "AI title"),
+    ("description", "description"),
+    ("description_ai", "AI description"),
+    ("tags", "tags"),
+    ("tags_ai", "AI tags"),
+)
+ITEM_META_FIELDS = (
+    "logical_key",
+    "caption_at",
+    "caption_by",
+    "size",
+    "duration",
+    "caption_media_size",
+    "sha256",
+    "duration_text",
+)
 COMPUTED_ENTRY_FIELDS = ("size", "duration", "duration_text", "sha256", "caption_media_size")
 LONG_COLLECTION_FIELDS = (
     "course_hint",
@@ -67,6 +92,7 @@ class DetailsEditor(QWidget):
     replace_requested = Signal()
     metadata_requested = Signal()
     captions_requested = Signal()
+    ai_text_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -110,7 +136,7 @@ class DetailsEditor(QWidget):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         self._collection_heading = QLabel("Collection")
-        self._collection_heading.setStyleSheet("font-size: 16px; font-weight: 600;")
+        self._collection_heading.setProperty("heading", True)
         layout.addWidget(self._collection_heading)
         self._collection_name = QLabel("")
         self._collection_name.setWordWrap(True)
@@ -138,7 +164,7 @@ class DetailsEditor(QWidget):
         archive_row = QHBoxLayout()
         self._archive_edit = QLineEdit()
         self._archive_edit.setPlaceholderText("../collection-archive")
-        self._archive_edit.editingFinished.connect(self._archive_changed)
+        self._archive_edit.textChanged.connect(self._archive_changed)
         _expand(self._archive_edit)
         archive_row.addWidget(self._archive_edit, 1)
         browse = QPushButton("Choose…")
@@ -155,9 +181,7 @@ class DetailsEditor(QWidget):
         note = QLabel("Shell setup for this collection. MEDIA_ARCHIVE can be edited above.")
         note.setWordWrap(True)
         env_layout.addWidget(note)
-        self._media_env = QPlainTextEdit()
-        self._media_env.setReadOnly(True)
-        self._media_env.setMinimumHeight(140)
+        self._media_env = FitPlainTextEdit(read_only=True)
         env_layout.addWidget(self._media_env)
         layout.addWidget(env_box)
         return page
@@ -167,7 +191,7 @@ class DetailsEditor(QWidget):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         heading = QLabel("Folder")
-        heading.setStyleSheet("font-size: 16px; font-weight: 600;")
+        heading.setProperty("heading", True)
         layout.addWidget(heading)
         self._folder_name = QLabel("")
         self._folder_name.setWordWrap(True)
@@ -188,7 +212,7 @@ class DetailsEditor(QWidget):
         item_form = QFormLayout(item_box)
         _wide_form(item_form)
         heading = QLabel("Video")
-        heading.setStyleSheet("font-size: 16px; font-weight: 600;")
+        heading.setProperty("heading", True)
         item_form.addRow(heading)
         self._rel_label = QLabel("Select a video")
         self._rel_label.setWordWrap(True)
@@ -210,40 +234,69 @@ class DetailsEditor(QWidget):
         self._metadata_button.clicked.connect(self.metadata_requested.emit)
         self._captions_button = QPushButton("Make Captions")
         self._captions_button.clicked.connect(self.captions_requested.emit)
-        action_layout.addWidget(self._archive_button)
+        self._ai_button = QPushButton("Generate AI Text")
+        self._ai_button.clicked.connect(self.ai_text_requested.emit)
         action_layout.addWidget(self._unarchive_button)
         action_layout.addWidget(self._replace_button)
         action_layout.addWidget(self._metadata_button)
         action_layout.addWidget(self._captions_button)
+        action_layout.addWidget(self._ai_button)
+        action_layout.addWidget(self._archive_button)
         action_layout.addStretch(1)
         item_form.addRow(action_row)
-        for key in ENTRY_TEXT_FIELDS + ENTRY_INT_FIELDS + ("sha256", "duration_text"):
-            if key in LONG_ENTRY_FIELDS:
-                edit: QLineEdit | QPlainTextEdit = _long_edit(read_only=key in COMPUTED_ENTRY_FIELDS)
-                if key not in COMPUTED_ENTRY_FIELDS:
-                    edit.textChanged.connect(self._entry_changed)
-            else:
-                edit = QLineEdit()
-                if key in COMPUTED_ENTRY_FIELDS:
-                    edit.setReadOnly(True)
-                else:
-                    edit.editingFinished.connect(self._entry_changed)
-            _expand(edit)
-            self._entry_edits[key] = edit
-            item_form.addRow(key, edit)
-        for key in ENTRY_BLOCK_FIELDS:
-            block = QPlainTextEdit()
-            block.setMinimumHeight(110)
-            block.textChanged.connect(self._entry_changed)
-            _expand(block)
-            self._entry_edits[key] = block
-            item_form.addRow(key, block)
+        self._item_form = item_form
+        self._add_entry_field("logical_key")
+        for key, label in ITEM_LEAD_FIELDS:
+            self._add_entry_field(key, label)
+        for key in ITEM_META_FIELDS:
+            if key != "logical_key":
+                self._add_entry_field(key)
         self._extra_box = QWidget()
         self._extra_form = QFormLayout(self._extra_box)
         self._extra_form.setContentsMargins(0, 0, 0, 0)
         _wide_form(self._extra_form)
         item_form.addRow("Other fields", self._extra_box)
         return item_box
+
+    def _add_entry_field(self, key: str, label: str | None = None) -> None:
+        if key in ENTRY_BLOCK_FIELDS:
+            edit: QLineEdit | QPlainTextEdit = FitPlainTextEdit()
+            edit.textChanged.connect(self._entry_changed)
+        elif key in LONG_ENTRY_FIELDS:
+            edit = FitPlainTextEdit(read_only=key in COMPUTED_ENTRY_FIELDS)
+            if key not in COMPUTED_ENTRY_FIELDS:
+                edit.textChanged.connect(self._entry_changed)
+        else:
+            edit = QLineEdit()
+            if key in COMPUTED_ENTRY_FIELDS:
+                edit.setReadOnly(True)
+            else:
+                edit.textChanged.connect(self._entry_changed)
+        _expand(edit)
+        self._entry_edits[key] = edit
+        if key == "title":
+            self._item_form.addRow(self._title_label(), edit)
+        else:
+            self._item_form.addRow(label or key, edit)
+
+    def _title_label(self) -> QWidget:
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(QLabel("title"))
+        button = QToolButton()
+        button.setIcon(_info_icon(self))
+        button.setToolTip(AI_HELP)
+        button.setAccessibleName("About title, description, and tags")
+        button.setAutoRaise(True)
+        button.clicked.connect(self._show_ai_help)
+        layout.addWidget(button)
+        layout.addStretch(1)
+        return row
+
+    def _show_ai_help(self) -> None:
+        QMessageBox.information(self, "Title, description, and tags", AI_HELP)
 
     def show_repository(self, repo: Repository | None) -> None:
         self.apply_pending()
@@ -274,6 +327,8 @@ class DetailsEditor(QWidget):
         self._refresh_archive_label()
         env = media_env_text(self._repo)
         self._media_env.setPlainText(env if env else "No media.env in this folder.")
+        _fit_text_edits(self._collection_edits.values())
+        self._media_env.schedule_fit()
         self._show_mode(MODE_COLLECTION)
         self._loading = False
 
@@ -311,20 +366,24 @@ class DetailsEditor(QWidget):
         video_exists = (self._repo.path / rel).is_file()
         values = entry_values(self._repo, rel) if rel in self._repo.folder.entries else {}
         archived = (not video_exists) and bool(values.get("archived"))
-        self._archive_button.setVisible(video_exists)
+        has_archive = archive_root(self._repo) is not None
+        self._archive_button.setVisible(video_exists and has_archive)
         self._unarchive_button.setVisible(archived)
         self._replace_button.setVisible(archived)
         in_manifest = rel in self._repo.folder.entries
         self._metadata_button.setVisible(video_exists and in_manifest)
         self._captions_button.setVisible(video_exists and in_manifest)
+        self._ai_button.setVisible(video_exists and in_manifest)
+        self._ai_button.setEnabled(transcript_path(self._repo, rel).is_file())
         if rel not in self._repo.folder.entries:
             self._clear_entry(keep_path=True)
             self._findings.setText("Not in media.yaml. Add it to edit metadata.")
-            self._archive_button.setVisible(video_exists)
+            self._archive_button.setVisible(video_exists and has_archive)
             self._unarchive_button.setVisible(False)
             self._replace_button.setVisible(False)
             self._metadata_button.setVisible(False)
             self._captions_button.setVisible(False)
+            self._ai_button.setVisible(False)
             self._show_mode(MODE_ITEM)
             self._loading = False
             return
@@ -333,6 +392,8 @@ class DetailsEditor(QWidget):
             widget.setEnabled(True)
             _set_text(widget, _display(values.get(key)))
         self._rebuild_extra(extra_entry_fields(self._repo, rel))
+        _fit_text_edits(self._entry_edits.values())
+        _fit_text_edits(self._extra_entry_edits.values())
         self._show_mode(MODE_ITEM)
         self._loading = False
 
@@ -366,11 +427,11 @@ class DetailsEditor(QWidget):
         values = collection_values(self._repo)
         for key in collection_keys(self._repo):
             if key in LONG_COLLECTION_FIELDS:
-                widget: QLineEdit | QPlainTextEdit = _long_edit()
+                widget: QLineEdit | QPlainTextEdit = FitPlainTextEdit()
                 widget.textChanged.connect(self._collection_changed)
             else:
                 widget = QLineEdit()
-                widget.editingFinished.connect(self._collection_changed)
+                widget.textChanged.connect(self._collection_changed)
             _expand(widget)
             _set_text(widget, values.get(key, ""))
             self._collection_edits[key] = widget
@@ -401,11 +462,11 @@ class DetailsEditor(QWidget):
                 continue
             text = _display(value)
             if len(text) > 40:
-                edit: QLineEdit | QPlainTextEdit = _long_edit()
+                edit: QLineEdit | QPlainTextEdit = FitPlainTextEdit()
                 edit.textChanged.connect(self._entry_changed)
             else:
                 edit = QLineEdit(text)
-                edit.editingFinished.connect(self._entry_changed)
+                edit.textChanged.connect(self._entry_changed)
             _expand(edit)
             _set_text(edit, text)
             self._extra_entry_edits[key] = edit
@@ -567,6 +628,22 @@ def _norm_block(text: str) -> str:
     return text.replace("\r\n", "\n").rstrip("\n")
 
 
+def _info_icon(widget: QWidget) -> QIcon:
+    pixmap = QPixmap(16, 16)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    color = widget.palette().text().color() if widget.palette().text().color().isValid() else QColor("#333333")
+    pen = QPen(color)
+    pen.setWidth(1)
+    painter.setPen(pen)
+    painter.drawEllipse(QPointF(8, 8), 6.5, 6.5)
+    painter.setFont(widget.font())
+    painter.drawText(pixmap.rect(), Qt.AlignCenter, "i")
+    painter.end()
+    return QIcon(pixmap)
+
+
 def _find_icon(widget: QWidget) -> QIcon:
     icon = QIcon.fromTheme("edit-find")
     if not icon.isNull():
@@ -594,10 +671,145 @@ def _expand(widget: QWidget) -> None:
     widget.setMinimumWidth(240)
 
 
-def _long_edit(*, read_only: bool = False) -> QPlainTextEdit:
-    edit = QPlainTextEdit()
-    edit.setReadOnly(read_only)
-    edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
-    edit.setMinimumHeight(56)
-    edit.setMaximumHeight(96)
-    return edit
+def _fit_text_edits(widgets) -> None:
+    for widget in widgets:
+        if isinstance(widget, FitPlainTextEdit):
+            widget.schedule_fit()
+
+
+class FitPlainTextEdit(QPlainTextEdit):
+    """Multi-line field that fits its text, with a corner grip to resize."""
+
+    def __init__(self, parent: QWidget | None = None, *, read_only: bool = False) -> None:
+        super().__init__(parent)
+        self.setReadOnly(read_only)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._user_height: int | None = None
+        self._fitting = False
+        self._fit_pending = False
+        self._last_width = -1
+        self._grip = _ResizeGrip(self)
+        self.setMinimumHeight(self._line_height())
+
+    def setPlainText(self, text: str) -> None:
+        super().setPlainText(text)
+        self._user_height = None
+        self.schedule_fit()
+
+    def schedule_fit(self) -> None:
+        if self._fitting or self._fit_pending or self._user_height is not None:
+            return
+        self._fit_pending = True
+        QTimer.singleShot(0, self._run_scheduled_fit)
+
+    def _run_scheduled_fit(self) -> None:
+        self._fit_pending = False
+        if not isValid(self):
+            return
+        self.fit_to_text()
+
+    def fit_to_text(self) -> None:
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            if self._user_height is not None:
+                if self.height() != self._user_height:
+                    self.setFixedHeight(self._user_height)
+                self._last_width = self.width()
+                return
+            margin = int(self.document().documentMargin())
+            # Wrap against the widget width so a flickering scrollbar cannot
+            # change the measured text height and start another fit.
+            width = max(self.width() - self.frameWidth() * 2 - margin * 2, 40)
+            text = self.toPlainText() or " "
+            content = self.fontMetrics().boundingRect(
+                0,
+                0,
+                width,
+                10000,
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap),
+                text,
+            ).height()
+            chrome = self.height() - self.viewport().height()
+            if chrome < 8:
+                chrome = self.frameWidth() * 2 + margin * 2 + 4
+            height = max(int(content + chrome + 6), self._line_height())
+            if self.height() != height:
+                self.setFixedHeight(height)
+            for _ in range(12):
+                if self.verticalScrollBar().maximum() == 0:
+                    break
+                height += 2
+                self.setFixedHeight(height)
+            self._last_width = self.width()
+        finally:
+            self._fitting = False
+            if isValid(self):
+                self._place_grip()
+
+    def set_user_height(self, height: int) -> None:
+        self._user_height = max(self._line_height(), height)
+        self.setFixedHeight(self._user_height)
+        self._place_grip()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._place_grip()
+        # QPlainTextEdit.resizeEvent reports the viewport size, which changes
+        # when the vertical scrollbar appears. Only a real widget-width change
+        # needs another fit.
+        width = self.width()
+        if width == self._last_width:
+            return
+        self._last_width = width
+        if not self._fitting:
+            self.schedule_fit()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.schedule_fit()
+
+    def _line_height(self) -> int:
+        return self.fontMetrics().height() + 14
+
+    def _place_grip(self) -> None:
+        size = self._grip.width()
+        self._grip.move(max(0, self.width() - size - 2), max(0, self.height() - size - 2))
+        self._grip.raise_()
+
+
+class _ResizeGrip(QWidget):
+    def __init__(self, edit: FitPlainTextEdit) -> None:
+        super().__init__(edit)
+        self._edit = edit
+        self._origin_y = 0
+        self._origin_height = 0
+        self.setFixedSize(14, 14)
+        self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        self.setToolTip("Drag to resize")
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = self.palette().mid().color()
+        pen = QPen(color)
+        pen.setWidth(1)
+        painter.setPen(pen)
+        for offset in (4, 8, 12):
+            painter.drawLine(self.width() - 2, offset, offset, self.height() - 2)
+        painter.end()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        self._origin_y = int(event.globalPosition().y())
+        self._origin_height = self._edit.height()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            return
+        delta = int(event.globalPosition().y()) - self._origin_y
+        self._edit.set_user_height(self._origin_height + delta)

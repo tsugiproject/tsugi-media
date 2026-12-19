@@ -2,7 +2,7 @@
 
 A native window for one local media collection: the videos, `media.yaml`, and captions. It uses the same folder layout and the same `media.yaml` format as `tv`. It does not invent a new manifest.
 
-The window opens a repository, shows the inventory, lets you edit metadata, and saves `media.yaml` safely. Archive moves a video and its captions into the folder named by `MEDIA_ARCHIVE`. It does not transcribe, draft titles, or upload.
+The window opens a repository, shows the inventory, lets you edit metadata, and saves `media.yaml` safely. Save stays disabled until something needs writing. Archive moves a video and its captions into the folder named by `MEDIA_ARCHIVE`, then writes `media.yaml`. It does not transcribe, draft titles, or upload.
 
 ## Install
 
@@ -42,20 +42,23 @@ The inventory is a sorted folder tree. The collection name sits at the top, then
 
 Missing files, rows that are not in the manifest, missing captions, and stale captions (`caption_media_size` no longer matches the file) are highlighted. Click a column header to sort within each folder. Search and the filter menu keep matching files and the folders that contain them. Media → Expand All and Collapse All open or close the tree.
 
-The details pane changes with the selection. The collection page edits `media.yaml` fields such as `course_hint` and `extra_tags`, and sets `MEDIA_ARCHIVE` in `media.env`. The rest of `media.env` stays read-only. A folder page shows that folder's path, counts, and the videos inside it. A video page edits that item's title, key, tags, description, and other stored fields. Unknown fields stay in the file. Size, sha256, and duration text are shown and left for `tv meta` to refresh. An archived slot stays in the tree with status `archived`.
+The details pane changes with the selection. The collection page edits `media.yaml` fields such as `course_hint` and `extra_tags`, and sets `MEDIA_ARCHIVE` in `media.env`. The rest of `media.env` stays read-only. A folder page shows that folder's path, counts, and the videos inside it. A video page edits that item's title, AI title, description, AI description, tags, and AI tags first, then the other stored fields. Multi-line boxes open tall enough to show their text. Drag the lower-right corner to make one taller or shorter. The information button beside title explains that title, description, and tags are updated by hand: generate AI text, copy between the AI fields and the regular fields, then Save. Unknown fields stay in the file. Size, sha256, and duration text are shown and left for `tv meta` to refresh. An archived slot stays in the tree with status `archived`.
 
 ## Actions
 
-- Save writes `media.yaml` only when the catalog changed. An unmodified save leaves the file alone.
-- Revert reloads `media.yaml` from disk.
+The toolbar has Open, Save, Revert, Refresh, Validate, and Add to Manifest. Video actions such as Archive, Unarchive, Refresh Metadata, Make Captions, and Generate AI Text live on the video page, the Media menu, and the tree context menu.
+
+- Save writes `media.yaml` only when the catalog changed. The Save action stays disabled until there are unsaved changes. An unmodified save leaves the file alone.
+- Revert reloads `media.yaml` from disk. It appears only when there are unsaved changes.
 - Refresh rescans videos and captions without discarding unsaved metadata. If a video is sitting in an archived slot again, Refresh keeps that `media.yaml` entry and clears the archived mark. The replacement may use a new extension, such as `.mov` in place of `.mp4`; the path in `media.yaml` changes and the title, key, and description stay. Save writes that catalog change.
 - Validate reports save errors and the same catalog checks as `tv check`.
-- Add to Manifest adds the selected discovered videos, using the same keys and titles as `tv init`. Save still has to be pressed.
-- Archive Video moves the selected file into `MEDIA_ARCHIVE`, using the same subfolder, and adds today's date as `YYYY-MM-DD` before the extension. Matching `.vtt`, `.srt`, and `.txt` captions move to `captions/` under that archive folder with the same date. The `media.yaml` entry stays, with `archived`, `archived_at`, and `archived_file`, so the same path can receive the next recording. Save writes `MEDIA_ARCHIVE` when that setting changed.
-- Unarchive Video moves that dated archive copy and its captions back to the live names and clears the archived mark. It refuses if a file is already in the live slot. The video page shows Archive or Unarchive for the selected slot.
-- Replace Video, on an archived slot, opens a file picker and copies the chosen video into that slot. The live name keeps the old stem and takes the new file's extension. The `media.yaml` entry stays. The source file is left where it is.
-- Refresh Metadata updates size, sha256, and duration for the selected video. Titles, keys, and descriptions stay.
-- Make Captions runs Whisper for the selected video, the same way `tv captions --apply --only` does.
+- Add to Manifest adds the selected discovered videos, using the same keys and titles as `tv init`. It stays disabled until a video or folder that is not in `media.yaml` is selected. Save still has to be pressed.
+- Archive Video appears only when `MEDIA_ARCHIVE` is set in `media.env`. It asks "Are you sure?" with Yes and No, then moves the selected file into `MEDIA_ARCHIVE`, using the same subfolder, and adds today's date as `YYYY-MM-DD` before the extension. Matching `.vtt`, `.srt`, and `.txt` captions move to `captions/` under that archive folder with the same date. The `media.yaml` entry stays, with `archived`, `archived_at`, and `archived_file`, so the same path can receive the next recording. Archive writes `media.yaml` itself, including any other unsaved catalog edits, and the status bar says that the file was saved.
+- Unarchive Video moves that dated archive copy and its captions back to the live names and clears the archived mark. It refuses if a file is already in the live slot. The video page shows Archive or Unarchive for the selected slot. Unarchive writes `media.yaml` and says so in the status bar.
+- Replace Video, on an archived slot, opens a file picker and copies the chosen video into that slot. The live name keeps the old stem and takes the new file's extension. The `media.yaml` entry stays. The source file is left where it is. Replace writes `media.yaml` and says so in the status bar.
+- Refresh Metadata updates size, sha256, and duration for the selected video. Titles, keys, and descriptions stay. It writes `media.yaml` and says so in the status bar.
+- Make Captions runs Whisper for the selected video, the same way `tv captions --apply --only` does. It writes `media.yaml` and says so in the status bar.
+- Generate AI Text runs `llama-cli` on the caption `.txt` file, the same way `tv describe --apply --force --only` does. The button stays disabled until that `.txt` file exists. Existing title, description, and tags stay put; the new draft goes to the AI fields unless those catalog fields are blank. It writes `media.yaml` and says so in the status bar.
 - Play Video and Open Caption use the default system application.
 - Reveal in Finder shows the file. The video details pane also has a magnifying glass next to the filename for the same action.
 - Copy Logical Key and Copy Filename put the value on the clipboard.
@@ -66,7 +69,7 @@ The app does not delete media. Archive and Unarchive are the moves: files go to 
 
 `media.yaml` is read and written with `tvutil.yamlio`, the same subset `tv` uses. Leading comments, key order produced by that writer, unknown fields, and nested descriptions are kept. Lists, tabs, and folded scalars are still rejected, because Tsugi Video's parser rejects them too.
 
-Before a write the app checks logical keys and the document shape. The file is replaced atomically. If `media.yaml` changed on disk after it was opened, Save asks before overwriting.
+Before a write the app checks logical keys and the document shape. The file is replaced atomically. If `media.yaml` changed on disk after it was opened, Save asks before overwriting. Archive, Unarchive, Replace, Refresh Metadata, Make Captions, and Generate AI Text write the catalog without a separate Save.
 
 ## Tests
 
@@ -78,10 +81,18 @@ The tests use temporary folders. They do not open a real course collection.
 
 ## Package a macOS app
 
+The window uses the `tvapp.qt_bootstrap` theme. See [qt-bootstrap.md](qt-bootstrap.md).
+
 The packaged `.app` should run without a separate Python or Qt install.
 
 ```bash
-.venv/bin/pyside6-deploy main.py --name "Tsugi Media" --extra-ignore-dirs=.venv,qa-results,tests,docs
+.venv/bin/pyside6-deploy main.py --name "Tsugi Media" --extra-ignore-dirs=.venv,qa-results,tests,docs,tvapp/examples
+```
+
+Include the theme stylesheets in the Nuitka build:
+
+```
+--include-package=tvapp.qt_bootstrap --include-package-data=tvapp.qt_bootstrap
 ```
 
 `pyside6-deploy` installs Nuitka into the virtual environment, writes `pysidedeploy.spec` on the first run, and produces a standalone `Tsugi Media.app`. Later builds:
