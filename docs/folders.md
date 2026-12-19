@@ -35,7 +35,7 @@ Leave `collection` out of `media.yaml`. Tsugi Video uses the collection you sele
 
 ## media.env
 
-Each collection has a `media.env`. Source it from that folder. It puts `tv` on `PATH` and sets `MEDIA_ROOT`, so the commands use this folder and you can leave the path off:
+Each collection has a `media.env`. Source it from that folder. It puts `tv` and `tv-media` on `PATH` and sets `MEDIA_ROOT`, so the commands use this folder and you can leave the path off:
 
 ```bash
 # SX64-2026-Fall-Media/media.env
@@ -46,6 +46,7 @@ export PATH="$HOME/bin:$PATH"
 ```bash
 source /Users/csev/Desktop/teach/sx64-dj/SX64-2026-Fall-Media/media.env
 tv check
+tv-media
 ```
 
 Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`. A new shell needs `source` again. A path on the command line overrides `MEDIA_ROOT`.

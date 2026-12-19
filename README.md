@@ -42,12 +42,13 @@ bin/install-qa.sh
 
 Re-run it whenever you like. It creates `~/.tsugi-media/qa-venv`, installs the Python Playwright package from `requirements-qa.txt`, and leaves that environment in place when it is already there. It does not download Playwright's browsers. `tv qa` uses the Google Chrome already installed on the machine, which is what exercises H.264 and AAC the way a student browser does. `tv qa` switches to that virtual environment on its own. The other commands do not import Playwright and keep working if this step was skipped.
 
-Each collection has a `media.env`. Source it from that folder (or a folder inside it). It puts `tv` on `PATH` and sets `MEDIA_ROOT` to the collection, so the commands use that folder:
+Each collection has a `media.env`. Source it from that folder (or a folder inside it). It puts `tv` and `tv-media` on `PATH` and sets `MEDIA_ROOT` to the collection, so the commands use that folder:
 
 ```bash
 source /Users/csev/Desktop/teach/sx64-dj/SX64-2026-Fall-Media/media.env
 tv check
 tv meta
+tv-media
 ```
 
 Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`.
@@ -77,6 +78,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv all` | Run init, meta, captions, and describe. Dry run. |
 | `tv all --apply` | Write the catalog, transcribe videos that need captions, and draft titles. |
 | `tv qa URL` | Play each video in a published JSON catalog. No local folder. |
+| `tv-media` | Media folder management app. After `source media.env`, it opens that collection. |
 
 `init` builds `logical_key` the same way Tsugi Video does when the key is blank: drop the suffix, turn every other non-letter and non-number into `_`. `lesson-01/hello.mp4` becomes `lesson_01_hello`. Change the key in `media.yaml` when you want a shorter public id such as `DJF26_12`.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -9,6 +10,16 @@ from PySide6.QtWidgets import QApplication
 
 from tvapp.qt_bootstrap import apply_theme
 from tvapp.window import MainWindow
+
+
+def start_folder(argv: list[str]) -> Path | None:
+    """A path on the command line wins. Otherwise use MEDIA_ROOT from media.env."""
+    if argv:
+        return Path(argv[0]).expanduser()
+    root = os.environ.get("MEDIA_ROOT", "").strip()
+    if root:
+        return Path(root).expanduser()
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -21,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setOrganizationDomain("tsugi.org")
     window = MainWindow()
     window.show()
-    start = Path(argv[0]).expanduser() if argv else None
+    start = start_folder(argv)
     if start is not None:
         window.open_path(start)
     else:

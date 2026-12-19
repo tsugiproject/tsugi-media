@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tv",
         description="Keep one Tsugi Video folder in order, or play a published catalog.",
+        epilog="tv-media is the media folder management app.\nAfter source media.env, run tv-media.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

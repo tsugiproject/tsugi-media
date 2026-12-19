@@ -16,6 +16,15 @@ That creates `.venv` and installs PySide6 from `requirements-app.txt`. Re-run it
 
 ## Launch
 
+From a collection folder, source `media.env` first. That puts `tv-media` on `PATH` and sets `MEDIA_ROOT`, so the window opens that collection:
+
+```bash
+source ./media.env
+tv-media
+```
+
+From this repo:
+
 ```bash
 bin/tv-media
 ```
@@ -32,7 +41,7 @@ Pass a collection folder to open it on start:
 bin/tv-media /path/to/SX64-2026-Fall-Media
 ```
 
-The app remembers the last repository, recent repositories, and window size in Qt settings. Paths are not hardcoded.
+A path on the command line wins. Otherwise the app opens `$MEDIA_ROOT` when that is set. If neither is set, it reopens the last repository. The app remembers recent repositories and window size in Qt settings. Paths are not hardcoded.
 
 Open a folder with File → Open Repository. If you pick a subfolder, the app walks up until it finds `media.yaml`. A folder of videos with no manifest yet still opens; Save writes `media.yaml` after you add entries.
 
