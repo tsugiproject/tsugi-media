@@ -18,7 +18,7 @@ SX64-2026-Fall-Media/
   captions/12-HTTP/12-HTTP-A.vtt
   whisper/dj4e-whisper-vocabulary.txt
   whisper/dj4e-whisper-replacements.txt
-  archive/
+SX64-2026-Fall-Media-archive/
 ```
 
 Videos can sit in the collection or in subfolders. The extensions `tv` reads are `.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, `.avi`, `.mpg`, and `.mpeg`. Names that start with `.` are skipped.
@@ -27,9 +27,9 @@ Videos can sit in the collection or in subfolders. The extensions `tv` reads are
 
 `whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Replacements are `incorrect => correct`. A tab in a replacement file is an error. `course_hint` in `media.yaml` is the first line of the Whisper prompt.
 
-`archive/` at the top of the collection is ignored, so a retired video can live there without becoming an entry. A folder named `archive` inside a subfolder is still scanned. `captions/` and `whisper/` are never scanned for videos.
+`captions/` and `whisper/` are never scanned for videos. A folder named `archive` at the top of the collection is also ignored, but retired videos now live outside the collection.
 
-The desktop app can also keep retired videos in a separate folder named by `MEDIA_ARCHIVE` in `media.env`. For `py4e-media` that folder is `py4e-media-archive`, beside the collection. Archive moves the live video and its captions there, adds `YYYY-MM-DD` to the file names, and leaves the `media.yaml` entry marked `archived`. Unarchive puts those dated files back under the live names. A new video dropped into the emptied slot is picked up by Refresh, including a replacement whose extension changed. The existing `media.yaml` entry stays.
+The archive folder sits beside the collection and is named by `MEDIA_ARCHIVE` in `media.env`. For `py4e-media` that folder is `py4e-media-archive`. Archive moves the live video and its captions there, adds `YYYY-MM-DD` to the file names, and leaves the `media.yaml` entry marked `archived`. Unarchive puts those dated files back under the live names. A new video dropped into the emptied slot is picked up by Refresh, including a replacement whose extension changed. The existing `media.yaml` entry stays.
 
 Leave `collection` out of `media.yaml`. Tsugi Video uses the collection you selected on the Upload page.
 
@@ -40,7 +40,8 @@ Each collection has a `media.env`. Source it from that folder. It puts `tv` and 
 ```bash
 # SX64-2026-Fall-Media/media.env
 export MEDIA_ROOT="/Users/csev/Desktop/teach/sx64-dj/SX64-2026-Fall-Media"
-export PATH="$HOME/bin:$PATH"
+export TSUGI_MEDIA="$HOME/htdocs/tsugi-media"
+export PATH="$TSUGI_MEDIA/bin:$PATH"
 ```
 
 ```bash
@@ -57,13 +58,57 @@ Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` st
 
 ## A new collection
 
-Drop the videos in, then build `media.yaml` and the captions.
+Make the collection folder. Videos can sit in that folder or in subfolders. `captions/` and `whisper/` can wait: `tv captions` creates `captions/`, and `whisper/` is only needed when this collection has its own vocabulary or replacements.
 
 ```bash
-source /path/to/SX64-2026-Fall-Media/media.env
+mkdir -p /path/to/pyfree-media
+cd /path/to/pyfree-media
+```
+
+If the desktop app will archive retired videos, also make the archive folder beside the collection:
+
+```bash
+mkdir -p /path/to/pyfree-media-archive
+```
+
+Write `media.env` in the collection folder. Change `MEDIA_ROOT` to this folder. Set `TSUGI_MEDIA` to the tsugi-media checkout. Leave `MEDIA_ARCHIVE` commented out until you want Archive in `tv-media`.
+
+```bash
+# Source from this folder before running tv or tv-media:
+#   source ./media.env
+
+export MEDIA_ROOT="/path/to/pyfree-media"
+export TSUGI_MEDIA="$HOME/htdocs/tsugi-media"
+export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"
+# export MEDIA_ARCHIVE="/path/to/pyfree-media-archive"
+
+PWD_NOW="$(pwd -P)"
+
+case "$PWD_NOW" in
+  "$MEDIA_ROOT"|"$MEDIA_ROOT"/*) ;;
+  *)
+    echo "ERROR: media.env is for this folder; pwd is $PWD_NOW" >&2
+    echo "       expected under $MEDIA_ROOT" >&2
+    return 1 2>/dev/null || exit 1
+    ;;
+esac
+
+case ":$PATH:" in
+  *":$TSUGI_MEDIA/bin:"*) ;;
+  *) export PATH="$TSUGI_MEDIA/bin:$PATH" ;;
+esac
+
+echo "media.env: ready (pwd=$PWD_NOW); run tv help for commands"
+```
+
+`media.yaml` does not have to exist yet. Drop the videos in, source `media.env`, then build the catalog and the captions. `tv-media` can open the folder before `media.yaml` is written; Save creates the file after you add entries.
+
+```bash
+source ./media.env
 tv check
 tv init
-tv init --apply --hint 'SI 357, Django'
+tv init --apply --hint 'Python, pyfree'
+tv-media
 ```
 
 `tv init` is a dry run until `--apply`. Each new file gets an entry: `logical_key`, a title taken from the file name plus the length, `size`, `sha256`, and duration when `ffprobe` can read it. A file already named in `media.yaml` is left as it is, including its title and key.

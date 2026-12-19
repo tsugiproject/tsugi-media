@@ -51,7 +51,7 @@ tv meta
 tv-media
 ```
 
-Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`.
+Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`. [docs/folders.md](docs/folders.md) shows the folders to make and a starter `media.env`.
 
 ## Commands
 
