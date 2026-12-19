@@ -29,6 +29,8 @@ Videos can sit in the collection or in subfolders. The extensions `tv` reads are
 
 `archive/` at the top of the collection is ignored, so a retired video can live there without becoming an entry. A folder named `archive` inside a subfolder is still scanned. `captions/` and `whisper/` are never scanned for videos.
 
+The desktop app can also keep retired videos in a separate folder named by `MEDIA_ARCHIVE` in `media.env`. For `py4e-media` that folder is `py4e-media-archive`, beside the collection. Archive moves the live video and its captions there, adds `YYYY-MM-DD` to the file names, and leaves the `media.yaml` entry marked `archived`. Unarchive puts those dated files back under the live names. A new video dropped into the emptied slot is picked up by Refresh, including a replacement whose extension changed. The existing `media.yaml` entry stays.
+
 Leave `collection` out of `media.yaml`. Tsugi Video uses the collection you selected on the Upload page.
 
 ## media.env
@@ -49,6 +51,8 @@ tv check
 Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`. A new shell needs `source` again. A path on the command line overrides `MEDIA_ROOT`.
 
 `LLAMA_MODEL` in the same file points `tv describe` at a GGUF. When it is unset, a single `.gguf` in `~/models` is used.
+
+`MEDIA_ARCHIVE` is the folder that receives a video the desktop app archives. A relative path is resolved from the collection folder.
 
 ## A new collection
 
