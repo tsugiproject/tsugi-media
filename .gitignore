@@ -2,3 +2,13 @@ __pycache__/
 *.pyc
 .DS_Store
 qa-results/
+.venv/
+*.app/
+*.dist/
+*.build/
+*.onefile-build/
+deployment/
+pysidedeploy.spec
+main.build/
+main.dist/
+main.app/

@@ -166,6 +166,16 @@ def text_of(value: Any) -> str:
     return str(value).strip()
 
 
+def entry_archived(entry: dict[str, Any]) -> bool:
+    """True when media.yaml keeps the slot after the video was moved out."""
+    value = entry.get("archived")
+    if value is True:
+        return True
+    if isinstance(value, str) and value.strip().casefold() in {"true", "yes", "1"}:
+        return True
+    return False
+
+
 def entry_map(entry: Any, rel: str) -> dict[str, Any]:
     if not isinstance(entry, dict):
         raise YamlError(f"{rel} is not a mapping")
@@ -214,6 +224,8 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
         path = folder.path / rel
         if rel not in disk_set:
             if not path.is_file():
+                if entry_archived(entry):
+                    continue
                 findings.append(Finding("missing", rel, "named in media.yaml, not in the folder"))
             continue
         disk_size = path.stat().st_size

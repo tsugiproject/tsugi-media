@@ -1,0 +1,1227 @@
+"""Main window: repository list, media tree, and details editor."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QProgressDialog,
+    QSplitter,
+    QStatusBar,
+    QToolBar,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tvutil.repository import (
+    ArchiveError,
+    CaptionError,
+    ManifestConflict,
+    ManifestInvalid,
+    MediaItem,
+    Repository,
+    RepositoryError,
+    accept_replacements,
+    add_discovered,
+    archive_item,
+    archive_root,
+    unarchive_item,
+    check_messages,
+    discovered_files,
+    inventory,
+    is_dirty,
+    make_captions,
+    missing_files,
+    open_repository,
+    refresh_metadata,
+    reload_repository,
+    replace_archived,
+    save_repository,
+    validate_save,
+    video_path,
+    caption_path,
+)
+from tvapp.editor import DetailsEditor
+
+COLUMNS = ("Name", "Key", "Title", "Duration", "Video", "Captions", "In manifest", "Status")
+RECENT_LIMIT = 8
+ROLE_REL = Qt.UserRole
+ROLE_KIND = Qt.UserRole + 1
+KIND_COLLECTION = "collection"
+KIND_FOLDER = "folder"
+KIND_FILE = "file"
+COLLECTION_REL = "."
+
+COLOR_PROBLEM = QColor("#f8d0d0")
+COLOR_WARNING = QColor("#fff1c9")
+COLOR_NEW = QColor("#d9e8fb")
+COLOR_ARCHIVED = QColor("#e6e6e6")
+COLOR_BAD = QColor("#9b1c1c")
+COLOR_WARN = QColor("#8a5a00")
+CLEAR_BRUSH = QBrush()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.settings = QSettings("Tsugi", "TsugiMedia")
+        self.repo: Repository | None = None
+        self.rows: list[MediaItem] = []
+        self._job: _Job | None = None
+        self._progress: QProgressDialog | None = None
+        self._filling = False
+        self._expanded: set[str] = set()
+        self._expansion_known = False
+
+        self.setWindowTitle("Tsugi Media")
+        self._build_actions()
+        self._build_menus()
+        self._build_toolbar()
+        self._build_body()
+        self._restore_geometry()
+        self._refresh_recent_menu()
+        self._update_chrome()
+
+    def _build_actions(self) -> None:
+        self.act_open = QAction("Open Repository…", self)
+        self.act_open.setShortcut("Ctrl+O")
+        self.act_open.triggered.connect(self.choose_repository)
+
+        self.act_save = QAction("Save", self)
+        self.act_save.setShortcut("Ctrl+S")
+        self.act_save.triggered.connect(self.save)
+
+        self.act_revert = QAction("Revert", self)
+        self.act_revert.triggered.connect(self.revert)
+
+        self.act_refresh = QAction("Refresh", self)
+        self.act_refresh.setShortcut("Ctrl+R")
+        self.act_refresh.triggered.connect(self.refresh)
+
+        self.act_validate = QAction("Validate", self)
+        self.act_validate.triggered.connect(self.validate)
+
+        self.act_add = QAction("Add to Manifest", self)
+        self.act_add.triggered.connect(self.add_selected)
+
+        self.act_add_all = QAction("Add All Discovered", self)
+        self.act_add_all.triggered.connect(self.add_all_discovered)
+
+        self.act_archive = QAction("Archive Video…", self)
+        self.act_archive.triggered.connect(self.archive_selected)
+
+        self.act_unarchive = QAction("Unarchive Video…", self)
+        self.act_unarchive.triggered.connect(self.unarchive_selected)
+
+        self.act_replace = QAction("Replace Video…", self)
+        self.act_replace.triggered.connect(self.replace_selected)
+
+        self.act_metadata = QAction("Refresh Metadata", self)
+        self.act_metadata.triggered.connect(self.refresh_selected_metadata)
+
+        self.act_make_captions = QAction("Make Captions", self)
+        self.act_make_captions.triggered.connect(self.make_selected_captions)
+
+        self.act_play = QAction("Play Video", self)
+        self.act_play.triggered.connect(self.play_video)
+
+        self.act_caption = QAction("Open Caption", self)
+        self.act_caption.triggered.connect(self.open_caption)
+
+        self.act_reveal = QAction("Reveal in Finder", self)
+        self.act_reveal.triggered.connect(self.reveal)
+
+        self.act_copy_key = QAction("Copy Logical Key", self)
+        self.act_copy_key.triggered.connect(self.copy_key)
+
+        self.act_copy_file = QAction("Copy Filename", self)
+        self.act_copy_file.triggered.connect(self.copy_filename)
+
+        self.act_expand = QAction("Expand All", self)
+        self.act_expand.triggered.connect(self.expand_all)
+
+        self.act_collapse = QAction("Collapse All", self)
+        self.act_collapse.triggered.connect(self.collapse_all)
+
+        self.act_quit = QAction("Quit", self)
+        self.act_quit.setShortcut("Ctrl+Q")
+        self.act_quit.triggered.connect(self.close)
+
+    def _build_menus(self) -> None:
+        file_menu = self.menuBar().addMenu("File")
+        file_menu.addAction(self.act_open)
+        self.recent_menu = file_menu.addMenu("Open Recent")
+        file_menu.addSeparator()
+        file_menu.addAction(self.act_save)
+        file_menu.addAction(self.act_revert)
+        file_menu.addSeparator()
+        file_menu.addAction(self.act_quit)
+
+        media_menu = self.menuBar().addMenu("Media")
+        media_menu.addAction(self.act_refresh)
+        media_menu.addAction(self.act_validate)
+        media_menu.addSeparator()
+        media_menu.addAction(self.act_add)
+        media_menu.addAction(self.act_add_all)
+        media_menu.addAction(self.act_archive)
+        media_menu.addAction(self.act_unarchive)
+        media_menu.addAction(self.act_replace)
+        media_menu.addAction(self.act_metadata)
+        media_menu.addAction(self.act_make_captions)
+        media_menu.addSeparator()
+        media_menu.addAction(self.act_play)
+        media_menu.addAction(self.act_caption)
+        media_menu.addAction(self.act_reveal)
+        media_menu.addSeparator()
+        media_menu.addAction(self.act_copy_key)
+        media_menu.addAction(self.act_copy_file)
+        media_menu.addSeparator()
+        media_menu.addAction(self.act_expand)
+        media_menu.addAction(self.act_collapse)
+
+    def _build_toolbar(self) -> None:
+        bar = QToolBar("Main")
+        bar.setMovable(False)
+        bar.addAction(self.act_open)
+        bar.addAction(self.act_save)
+        bar.addAction(self.act_revert)
+        bar.addAction(self.act_refresh)
+        bar.addAction(self.act_validate)
+        bar.addAction(self.act_add)
+        bar.addAction(self.act_archive)
+        bar.addAction(self.act_unarchive)
+        bar.addAction(self.act_replace)
+        bar.addAction(self.act_metadata)
+        bar.addAction(self.act_make_captions)
+        bar.addAction(self.act_play)
+        self.addToolBar(bar)
+
+    def _build_body(self) -> None:
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        header = QHBoxLayout()
+        self.repo_label = QLabel("No repository")
+        self.repo_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        header.addWidget(self.repo_label, 1)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search key, title, or file")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.apply_filter)
+        header.addWidget(self.search)
+        self.filter = QComboBox()
+        self.filter.addItems(
+            [
+                "All",
+                "Needs attention",
+                "Missing files",
+                "Not in manifest",
+                "Missing captions",
+                "Stale captions",
+                "Archived",
+            ]
+        )
+        self.filter.currentIndexChanged.connect(self.apply_filter)
+        header.addWidget(self.filter)
+        layout.addLayout(header)
+
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(len(COLUMNS))
+        self.tree.setHeaderLabels(list(COLUMNS))
+        self.tree.setSelectionBehavior(QTreeWidget.SelectRows)
+        self.tree.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.tree.setEditTriggers(QTreeWidget.NoEditTriggers)
+        self.tree.setSortingEnabled(True)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setRootIsDecorated(True)
+        self.tree.setItemsExpandable(True)
+        self.tree.header().setStretchLastSection(True)
+        self.tree.itemSelectionChanged.connect(self._selection_changed)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._context_menu)
+        self.tree.itemDoubleClicked.connect(self._double_clicked)
+        self.tree.itemExpanded.connect(self._remember_expanded)
+        self.tree.itemCollapsed.connect(self._remember_collapsed)
+
+        self.editor = DetailsEditor()
+        self.editor.changed.connect(self._editor_changed)
+        self.editor.reveal_requested.connect(self.reveal)
+        self.editor.reveal_archive_requested.connect(self.reveal_archive)
+        self.editor.file_activated.connect(self._select_rel)
+        self.editor.archive_requested.connect(self.archive_selected)
+        self.editor.unarchive_requested.connect(self.unarchive_selected)
+        self.editor.replace_requested.connect(self.replace_selected)
+        self.editor.metadata_requested.connect(self.refresh_selected_metadata)
+        self.editor.captions_requested.connect(self.make_selected_captions)
+
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.addWidget(self.tree)
+        self.splitter.addWidget(self.editor)
+        self.tree.setMinimumWidth(320)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 3)
+        layout.addWidget(self.splitter, 1)
+        self.setCentralWidget(central)
+        self.setStatusBar(QStatusBar())
+
+    def _restore_geometry(self) -> None:
+        geometry = self.settings.value("geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        else:
+            screen = QGuiApplication.primaryScreen()
+            if screen is not None:
+                self.resize(screen.availableGeometry().size() * 0.8)
+            else:
+                self.resize(1200, 760)
+        splitter = self.settings.value("splitter")
+        if splitter is not None:
+            self.splitter.restoreState(splitter)
+        sizes = self.splitter.sizes()
+        if len(sizes) == 2 and sizes[1] < 420:
+            total = max(sum(sizes), 900)
+            self.splitter.setSizes([max(total - 460, 320), 460])
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._job is not None:
+            QMessageBox.information(self, "Still working", "Wait for metadata or captions to finish.")
+            event.ignore()
+            return
+        if not self._confirm_discard():
+            event.ignore()
+            return
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("splitter", self.splitter.saveState())
+        if self.repo is not None:
+            self.settings.setValue("last", str(self.repo.path))
+        event.accept()
+
+    def open_last_repository(self) -> None:
+        last = self.settings.value("last", "")
+        if isinstance(last, str) and last:
+            self.open_path(Path(last), remember=False)
+
+    def choose_repository(self) -> None:
+        start = str(self.repo.path) if self.repo is not None else str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "Open media repository", start)
+        if chosen:
+            self.open_path(Path(chosen))
+
+    def open_path(self, path: Path, *, remember: bool = True) -> None:
+        if not self._confirm_discard():
+            return
+        try:
+            repo = open_repository(path)
+        except RepositoryError as exc:
+            QMessageBox.warning(self, "Cannot open repository", str(exc))
+            return
+        self._set_repo(repo, remember=remember)
+
+    def _set_repo(self, repo: Repository, *, remember: bool) -> None:
+        self.repo = repo
+        self.search.clear()
+        self.filter.setCurrentIndex(0)
+        self._expanded = set()
+        self._expansion_known = False
+        self.editor.show_repository(repo)
+        self.reload_table(expand_all=True)
+        if remember:
+            self._remember(repo.path)
+        self._update_chrome()
+        self.statusBar().showMessage(f"Opened {repo.path}")
+
+    def save(self) -> None:
+        if self.repo is None:
+            return
+        self.editor.apply_pending()
+        errors = validate_save(self.repo)
+        if errors:
+            QMessageBox.warning(self, "Cannot save", "\n".join(errors))
+            return
+        try:
+            wrote = save_repository(self.repo)
+        except ManifestConflict:
+            answer = QMessageBox.question(
+                self,
+                "media.yaml changed",
+                "media.yaml changed on disk after it was opened. Overwrite it with this window's copy?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+            try:
+                wrote = save_repository(self.repo, overwrite=True)
+            except ManifestInvalid as exc:
+                QMessageBox.warning(self, "Cannot save", str(exc))
+                return
+        except ManifestInvalid as exc:
+            QMessageBox.warning(self, "Cannot save", str(exc))
+            return
+        self._update_chrome()
+        self._selection_changed()
+        if wrote:
+            self.statusBar().showMessage(f"Saved {self.repo.name}")
+        else:
+            self.statusBar().showMessage("No changes to write")
+
+    def revert(self) -> None:
+        if self.repo is None:
+            return
+        if is_dirty(self.repo) and not self._ask(
+            "Revert",
+            "Discard unsaved changes and reload media.yaml?",
+        ):
+            return
+        try:
+            self.repo = reload_repository(self.repo)
+        except RepositoryError as exc:
+            QMessageBox.warning(self, "Cannot revert", str(exc))
+            return
+        selected = self._selected_rels()
+        self.editor.show_repository(self.repo)
+        self.reload_table(select=selected[:1])
+        self._update_chrome()
+        self.statusBar().showMessage("Reverted")
+
+    def refresh(self) -> None:
+        if self.repo is None:
+            return
+        self.editor.apply_pending()
+        selected = self._selected_rels()
+        replaced = accept_replacements(self.repo)
+        self.reload_table(select=selected[:1], reveal=False)
+        self._update_chrome()
+        if replaced:
+            self.statusBar().showMessage(
+                f"Found {len(replaced)} replacement video{'s' if len(replaced) != 1 else ''}. Save to update media.yaml."
+            )
+        else:
+            self.statusBar().showMessage("Refreshed from disk")
+
+    def validate(self) -> None:
+        if self.repo is None:
+            return
+        self.editor.apply_pending()
+        errors = validate_save(self.repo)
+        messages = check_messages(self.repo)
+        if not errors and not messages:
+            QMessageBox.information(self, "Validate", "media.yaml is valid and the catalog matches the files.")
+            self.statusBar().showMessage("Valid")
+            return
+        parts: list[str] = []
+        if errors:
+            parts.append("Save blocked:\n" + "\n".join(errors))
+        if messages:
+            parts.append("Check:\n" + "\n".join(messages))
+        QMessageBox.warning(self, "Validate", "\n\n".join(parts))
+        self.statusBar().showMessage(f"{len(errors)} save error(s), {len(messages)} check note(s)")
+
+    def add_selected(self) -> None:
+        if self.repo is None:
+            return
+        rels = [rel for rel in self._selected_rels() if rel not in self.repo.folder.entries]
+        if not rels:
+            self.statusBar().showMessage("Select a video that is not in media.yaml")
+            return
+        self._add(rels)
+
+    def add_all_discovered(self) -> None:
+        if self.repo is None:
+            return
+        rels = discovered_files(self.repo)
+        if not rels:
+            self.statusBar().showMessage("Every video is already in media.yaml")
+            return
+        self._add(rels)
+
+    def _add(self, rels: list[str]) -> None:
+        assert self.repo is not None
+        self.editor.apply_pending()
+        notes = add_discovered(self.repo, rels)
+        self.editor.show_repository(self.repo)
+        self.reload_table(select=rels[:1])
+        self._update_chrome()
+        added = sum(1 for line in notes if line.startswith("add "))
+        self.statusBar().showMessage(f"Added {added} to the manifest. Save to write media.yaml.")
+
+    def archive_selected(self) -> None:
+        if self.repo is None:
+            return
+        item = self._current_item()
+        if item is None:
+            self.statusBar().showMessage("Select a video to archive")
+            return
+        if not item.video_exists:
+            QMessageBox.information(self, "Archive", f"{item.rel} is not in the folder.")
+            return
+        self.editor.apply_pending()
+        root = archive_root(self.repo)
+        if root is None:
+            QMessageBox.warning(
+                self,
+                "Archive folder missing",
+                "Set MEDIA_ARCHIVE on the collection page, then Save.",
+            )
+            return
+        dest_dir = root / Path(item.rel).parent
+        if not self._ask(
+            "Archive video",
+            f"Move {item.rel} and its captions into:\n{dest_dir}\n\n"
+            "The file names get today's date. The media.yaml entry stays, marked archived, "
+            "so the same path can take the next recording.",
+        ):
+            return
+        try:
+            moved = archive_item(self.repo, item.rel)
+        except (ArchiveError, ManifestConflict, ManifestInvalid, OSError) as exc:
+            QMessageBox.warning(self, "Cannot archive", str(exc))
+            return
+        self.reload_table(select=[item.rel], reveal=False)
+        self._update_chrome()
+        self.statusBar().showMessage(f"Archived {item.rel} to {moved.video}")
+
+    def unarchive_selected(self) -> None:
+        if self.repo is None:
+            return
+        item = self._current_item()
+        if item is None:
+            self.statusBar().showMessage("Select an archived video to restore")
+            return
+        if item.video_status != "archived":
+            QMessageBox.information(self, "Unarchive", f"{item.rel} is not an archived slot.")
+            return
+        self.editor.apply_pending()
+        if not self._ask(
+            "Unarchive video",
+            f"Move the archived copy of {item.rel} and its captions back into the collection?\n\n"
+            "The live file names come back, and the archived mark is cleared in media.yaml.",
+        ):
+            return
+        try:
+            restored = unarchive_item(self.repo, item.rel)
+        except (ArchiveError, ManifestConflict, ManifestInvalid, OSError) as exc:
+            QMessageBox.warning(self, "Cannot unarchive", str(exc))
+            return
+        self.reload_table(select=[item.rel], reveal=False)
+        self._update_chrome()
+        self.statusBar().showMessage(f"Restored {restored.video}")
+
+    def replace_selected(self) -> None:
+        if self.repo is None:
+            return
+        item = self._current_item()
+        if item is None:
+            self.statusBar().showMessage("Select an archived video to replace")
+            return
+        if item.video_status != "archived":
+            QMessageBox.information(self, "Replace", f"{item.rel} is not an archived slot.")
+            return
+        self.editor.apply_pending()
+        chosen, _filter = QFileDialog.getOpenFileName(
+            self,
+            "Replace video",
+            str(Path.home()),
+            "Video files (*.mp4 *.m4v *.mov *.webm *.mkv *.avi *.mpg *.mpeg);;All files (*)",
+        )
+        if not chosen:
+            return
+        source = Path(chosen)
+        dest_name = Path(item.rel).with_suffix(source.suffix).as_posix()
+        if not self._ask(
+            "Replace video",
+            f"Copy {source.name} into this collection as {dest_name}?\n\n"
+            "The media.yaml entry stays: title, logical key, and description are kept. "
+            "The source file is left where it is.",
+        ):
+            return
+        try:
+            dest_rel = replace_archived(self.repo, item.rel, source)
+        except (ArchiveError, ManifestConflict, ManifestInvalid, OSError) as exc:
+            QMessageBox.warning(self, "Cannot replace", str(exc))
+            return
+        self.reload_table(select=[dest_rel], reveal=False)
+        self._update_chrome()
+        self.statusBar().showMessage(f"Replaced {item.rel} with {dest_rel}")
+
+    def refresh_selected_metadata(self) -> None:
+        item = self._selected_live_item("Select a video to refresh metadata")
+        if item is None or self.repo is None:
+            return
+        self.editor.apply_pending()
+        rel = item.rel
+
+        def work() -> str:
+            assert self.repo is not None
+            notes = refresh_metadata(self.repo, rel)
+            return notes[0] if notes else f"ok    {rel}"
+
+        self._start_job(f"Refreshing metadata for {rel}…", work)
+
+    def make_selected_captions(self) -> None:
+        item = self._selected_live_item("Select a video to caption")
+        if item is None or self.repo is None:
+            return
+        self.editor.apply_pending()
+        rel = item.rel
+        force = item.caption_status == "present"
+        if force and not self._ask(
+            "Make captions",
+            f"{rel} already has captions. Transcribe it again with Whisper?",
+        ):
+            return
+        if not force and not self._ask(
+            "Make captions",
+            f"Transcribe {rel} with Whisper? This can take a few minutes.",
+        ):
+            return
+
+        def work() -> str:
+            assert self.repo is not None
+            return make_captions(self.repo, rel, force=force)
+
+        self._start_job(f"Making captions for {rel}…", work)
+
+    def play_video(self) -> None:
+        path = self._selected_file(video_path)
+        if path is None:
+            return
+        if not path.is_file():
+            QMessageBox.warning(self, "Missing video", f"{path} is not in the folder.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def open_caption(self) -> None:
+        path = self._selected_file(caption_path)
+        if path is None:
+            return
+        if not path.is_file():
+            QMessageBox.information(self, "No caption", f"No caption file at {path}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def reveal(self) -> None:
+        if self.repo is None:
+            return
+        current = self.tree.currentItem()
+        if current is not None and current.data(0, ROLE_KIND) == KIND_COLLECTION:
+            target = self.repo.path
+            if sys.platform == "darwin":
+                subprocess.run(["open", "-R", str(target)], check=False)
+                return
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+            return
+        folder = self._selected_folder()
+        if folder is not None:
+            target = self.repo.path / folder
+            if sys.platform == "darwin":
+                subprocess.run(["open", "-R", str(target)], check=False)
+                return
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+            return
+        path = self._selected_file(video_path)
+        if path is None:
+            return
+        target = path if path.exists() else path.parent
+        if sys.platform == "darwin":
+            subprocess.run(["open", "-R", str(target)], check=False)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target if target.is_dir() else target.parent)))
+
+    def reveal_archive(self) -> None:
+        if self.repo is None:
+            return
+        root = archive_root(self.repo)
+        if root is None:
+            self.statusBar().showMessage("No archive folder set")
+            return
+        target = root if root.exists() else root.parent
+        if sys.platform == "darwin":
+            subprocess.run(["open", "-R", str(target)], check=False)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def copy_key(self) -> None:
+        item = self._current_item()
+        if item is None or not item.logical_key:
+            return
+        QGuiApplication.clipboard().setText(item.logical_key)
+        self.statusBar().showMessage(f"Copied {item.logical_key}")
+
+    def copy_filename(self) -> None:
+        item = self._current_item()
+        if item is not None:
+            QGuiApplication.clipboard().setText(item.rel)
+            self.statusBar().showMessage(f"Copied {item.rel}")
+            return
+        current = self.tree.currentItem()
+        if current is not None and current.data(0, ROLE_KIND) == KIND_COLLECTION and self.repo is not None:
+            QGuiApplication.clipboard().setText(str(self.repo.path))
+            self.statusBar().showMessage(f"Copied {self.repo.path}")
+            return
+        folder = self._selected_folder()
+        if folder:
+            QGuiApplication.clipboard().setText(folder)
+            self.statusBar().showMessage(f"Copied {folder}")
+
+    def reload_table(
+        self,
+        select: list[str] | None = None,
+        *,
+        expand_all: bool = False,
+        reveal: bool = True,
+    ) -> None:
+        if self.repo is None:
+            self.rows = []
+            self._fill_tree([], select=select, expand_all=expand_all, reveal=reveal)
+            return
+        self.rows = inventory(self.repo)
+        self._fill_tree(self._visible_rows(), select=select, expand_all=expand_all, reveal=reveal)
+
+    def apply_filter(self) -> None:
+        selected = self._selected_rels()
+        filtering = bool(self.search.text().strip()) or self.filter.currentText() != "All"
+        self._fill_tree(self._visible_rows(), select=selected[:1], expand_all=filtering)
+
+    def _visible_rows(self) -> list[MediaItem]:
+        needle = self.search.text().strip().casefold()
+        mode = self.filter.currentText()
+        shown: list[MediaItem] = []
+        for row in self.rows:
+            if needle and needle not in " ".join((row.logical_key, row.title, row.rel)).casefold():
+                continue
+            if mode == "Needs attention" and not (row.problem or row.warning or not row.in_manifest):
+                continue
+            if mode == "Missing files" and row.video_exists:
+                continue
+            if mode == "Not in manifest" and row.in_manifest:
+                continue
+            if mode == "Missing captions" and row.caption_status != "missing":
+                continue
+            if mode == "Stale captions" and row.caption_status != "stale":
+                continue
+            if mode == "Archived" and row.video_status != "archived":
+                continue
+            shown.append(row)
+        return shown
+
+    def _fill_tree(
+        self,
+        rows: list[MediaItem],
+        select: list[str] | None = None,
+        *,
+        expand_all: bool = False,
+        reveal: bool = True,
+    ) -> None:
+        self._filling = True
+        sorting = self.tree.isSortingEnabled()
+        self.tree.setSortingEnabled(False)
+        self.tree.clear()
+        if self.repo is None:
+            self._filling = False
+            self._selection_changed()
+            return
+        folders: dict[str, QTreeWidgetItem] = {}
+        root = self._collection_item()
+        for row in sorted(rows, key=lambda item: item.rel.casefold()):
+            parent = self._folder_item(folders, str(Path(row.rel).parent).replace("\\", "/"), root)
+            item = QTreeWidgetItem(_file_values(row))
+            item.setData(0, ROLE_REL, row.rel)
+            item.setData(0, ROLE_KIND, KIND_FILE)
+            _paint_file(item, row)
+            if parent is None:
+                root.addChild(item)
+            else:
+                parent.addChild(item)
+        self._label_folders(folders, rows)
+        self._label_collection(root, rows)
+        self.tree.sortItems(0, Qt.AscendingOrder)
+        for index in range(self.tree.columnCount()):
+            self.tree.resizeColumnToContents(index)
+        self.tree.setSortingEnabled(sorting)
+        if expand_all or not self._expansion_known:
+            self.tree.expandAll()
+            self._capture_expanded()
+        else:
+            self._restore_expanded()
+        if select:
+            self._select_rel(select[0], expand=reveal)
+        elif self.tree.topLevelItemCount():
+            self.tree.setCurrentItem(self.tree.topLevelItem(0))
+        self._filling = False
+        self._selection_changed()
+
+    def _collection_item(self) -> QTreeWidgetItem:
+        name = self.repo.name if self.repo is not None else "Collection"
+        item = QTreeWidgetItem([name])
+        item.setData(0, ROLE_REL, COLLECTION_REL)
+        item.setData(0, ROLE_KIND, KIND_COLLECTION)
+        item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
+        font = item.font(0)
+        font.setBold(True)
+        for column in range(len(COLUMNS)):
+            item.setFont(column, font)
+            item.setForeground(column, self.tree.palette().text())
+        item.setToolTip(0, str(self.repo.path) if self.repo is not None else "")
+        self.tree.addTopLevelItem(item)
+        return item
+
+    def _folder_item(
+        self,
+        folders: dict[str, QTreeWidgetItem],
+        folder: str,
+        root: QTreeWidgetItem,
+    ) -> QTreeWidgetItem | None:
+        if folder in ("", "."):
+            return None
+        if folder in folders:
+            return folders[folder]
+        parent_name = str(Path(folder).parent).replace("\\", "/")
+        parent = self._folder_item(folders, parent_name, root)
+        item = QTreeWidgetItem([Path(folder).name])
+        item.setData(0, ROLE_REL, folder)
+        item.setData(0, ROLE_KIND, KIND_FOLDER)
+        item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
+        folder_bg = self.tree.palette().alternateBase()
+        for column in range(len(COLUMNS)):
+            item.setBackground(column, folder_bg)
+            item.setForeground(column, self.tree.palette().text())
+        if parent is None:
+            root.addChild(item)
+        else:
+            parent.addChild(item)
+        folders[folder] = item
+        return item
+
+    def expand_all(self) -> None:
+        self.tree.expandAll()
+        self._capture_expanded()
+
+    def collapse_all(self) -> None:
+        self.tree.collapseAll()
+        self._expanded = set()
+        self._expansion_known = True
+
+    def _label_folders(self, folders: dict[str, QTreeWidgetItem], rows: list[MediaItem]) -> None:
+        by_rel = {row.rel: row for row in rows}
+        for path, item in folders.items():
+            files = [
+                by_rel[child]
+                for child in _descendant_rels(item)
+                if child in by_rel
+            ]
+            problems = sum(1 for row in files if row.problem)
+            warnings = sum(1 for row in files if row.warning or row.caption_status in ("missing", "stale"))
+            item.setText(2, f"{len(files)} item{'s' if len(files) != 1 else ''}")
+            if problems:
+                item.setText(7, f"{problems} problem{'s' if problems != 1 else ''}")
+            elif warnings:
+                item.setText(7, f"{warnings} caption note{'s' if warnings != 1 else ''}")
+            else:
+                item.setText(7, "ok")
+            item.setToolTip(0, path)
+
+    def _label_collection(self, root: QTreeWidgetItem, rows: list[MediaItem]) -> None:
+        problems = sum(1 for row in rows if row.problem)
+        root.setText(2, f"{len(rows)} item{'s' if len(rows) != 1 else ''}")
+        if problems:
+            root.setText(7, f"{problems} problem{'s' if problems != 1 else ''}")
+        else:
+            root.setText(7, "collection")
+
+    def _selection_changed(self) -> None:
+        if self._filling:
+            return
+        current = self.tree.currentItem()
+        if current is None or self.repo is None:
+            self.editor.show_repository(self.repo)
+            self._update_archive_actions()
+            return
+        kind = current.data(0, ROLE_KIND)
+        if kind == KIND_COLLECTION:
+            self.editor.show_collection(self.rows)
+            self._update_archive_actions()
+            return
+        if kind == KIND_FOLDER:
+            folder = str(current.data(0, ROLE_REL))
+            self.editor.show_folder(folder, _rows_in_folder(self.rows, folder))
+            self._update_archive_actions()
+            return
+        item = self._current_item()
+        if item is None:
+            self.editor.show_collection(self.rows)
+            self._update_archive_actions()
+            return
+        self.editor.show_item(item.rel, item.findings, apply=self._job is None)
+        self._update_archive_actions()
+
+    def _editor_changed(self) -> None:
+        if self.repo is None:
+            return
+        self.rows = inventory(self.repo)
+        self._refresh_visible_cells()
+        self._update_chrome()
+
+    def _refresh_visible_cells(self) -> None:
+        by_rel = {row.rel: row for row in self.rows}
+        for item in _walk_items(self.tree):
+            if item.data(0, ROLE_KIND) != KIND_FILE:
+                continue
+            row = by_rel.get(item.data(0, ROLE_REL))
+            if row is None:
+                continue
+            values = _file_values(row)
+            for column, value in enumerate(values):
+                if item.text(column) != value:
+                    item.setText(column, value)
+            _paint_file(item, row)
+
+    def _context_menu(self, pos) -> None:
+        menu = QMenu(self)
+        menu.addAction(self.act_play)
+        menu.addAction(self.act_caption)
+        menu.addAction(self.act_reveal)
+        menu.addSeparator()
+        menu.addAction(self.act_add)
+        menu.addAction(self.act_archive)
+        menu.addAction(self.act_unarchive)
+        menu.addAction(self.act_replace)
+        menu.addAction(self.act_metadata)
+        menu.addAction(self.act_make_captions)
+        menu.addSeparator()
+        menu.addAction(self.act_copy_key)
+        menu.addAction(self.act_copy_file)
+        menu.addSeparator()
+        menu.addAction(self.act_expand)
+        menu.addAction(self.act_collapse)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        if item.data(0, ROLE_KIND) in (KIND_FOLDER, KIND_COLLECTION):
+            item.setExpanded(not item.isExpanded())
+            return
+        self.play_video()
+
+    def _current_item(self) -> MediaItem | None:
+        current = self.tree.currentItem()
+        if current is None or self.repo is None:
+            return None
+        if current.data(0, ROLE_KIND) != KIND_FILE:
+            return None
+        rel = current.data(0, ROLE_REL)
+        for row in self.rows:
+            if row.rel == rel:
+                return row
+        return None
+
+    def _selected_folder(self) -> str | None:
+        current = self.tree.currentItem()
+        if current is None or current.data(0, ROLE_KIND) != KIND_FOLDER:
+            return None
+        rel = current.data(0, ROLE_REL)
+        return str(rel) if rel else None
+
+    def _selected_rels(self) -> list[str]:
+        rels: list[str] = []
+        for item in self.tree.selectedItems():
+            if item.data(0, ROLE_KIND) == KIND_FILE:
+                rel = item.data(0, ROLE_REL)
+                if rel and rel not in rels:
+                    rels.append(rel)
+                continue
+            for rel in _descendant_rels(item):
+                if rel not in rels:
+                    rels.append(rel)
+        return rels
+
+    def _select_rel(self, rel: str, *, expand: bool = True) -> None:
+        for item in _walk_items(self.tree):
+            if item.data(0, ROLE_KIND) == KIND_FILE and item.data(0, ROLE_REL) == rel:
+                if expand:
+                    parent = item.parent()
+                    while parent is not None:
+                        parent.setExpanded(True)
+                        parent = parent.parent()
+                self.tree.setCurrentItem(item)
+                return
+
+    def _first_file_item(self) -> QTreeWidgetItem | None:
+        for item in _walk_items(self.tree):
+            if item.data(0, ROLE_KIND) == KIND_FILE:
+                return item
+        return None
+
+    def _selected_file(self, which) -> Path | None:
+        item = self._current_item()
+        if item is None or self.repo is None:
+            self.statusBar().showMessage("Select a media item")
+            return None
+        return which(self.repo, item.rel)
+
+    def _remember_expanded(self, item: QTreeWidgetItem) -> None:
+        if self._filling:
+            return
+        if item.data(0, ROLE_KIND) in (KIND_FOLDER, KIND_COLLECTION):
+            self._expanded.add(str(item.data(0, ROLE_REL)))
+            self._expansion_known = True
+
+    def _remember_collapsed(self, item: QTreeWidgetItem) -> None:
+        if self._filling:
+            return
+        if item.data(0, ROLE_KIND) in (KIND_FOLDER, KIND_COLLECTION):
+            self._expanded.discard(str(item.data(0, ROLE_REL)))
+            self._expansion_known = True
+
+    def _capture_expanded(self) -> None:
+        self._expanded = {
+            str(item.data(0, ROLE_REL))
+            for item in _walk_items(self.tree)
+            if item.data(0, ROLE_KIND) in (KIND_FOLDER, KIND_COLLECTION) and item.isExpanded()
+        }
+        self._expansion_known = True
+
+    def _restore_expanded(self) -> None:
+        for item in _walk_items(self.tree):
+            if item.data(0, ROLE_KIND) in (KIND_FOLDER, KIND_COLLECTION):
+                item.setExpanded(str(item.data(0, ROLE_REL)) in self._expanded)
+
+    def _confirm_discard(self) -> bool:
+        if self.repo is None or not is_dirty(self.repo):
+            return True
+        self.editor.apply_pending()
+        if not is_dirty(self.repo):
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Unsaved changes",
+            f"{self.repo.name} has unsaved changes to media.yaml. Discard them?",
+            QMessageBox.Discard | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        return answer == QMessageBox.Discard
+
+    def _ask(self, title: str, text: str) -> bool:
+        answer = QMessageBox.question(self, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return answer == QMessageBox.Yes
+
+    def _remember(self, path: Path) -> None:
+        recent = self._recent()
+        text = str(path)
+        recent = [item for item in recent if item != text]
+        recent.insert(0, text)
+        self.settings.setValue("recent", recent[:RECENT_LIMIT])
+        self.settings.setValue("last", text)
+        self._refresh_recent_menu()
+
+    def _recent(self) -> list[str]:
+        stored = self.settings.value("recent", [])
+        if isinstance(stored, str):
+            return [stored] if stored else []
+        if stored is None:
+            return []
+        return [str(item) for item in stored if str(item)]
+
+    def _refresh_recent_menu(self) -> None:
+        self.recent_menu.clear()
+        recent = self._recent()
+        if not recent:
+            empty = self.recent_menu.addAction("(none)")
+            empty.setEnabled(False)
+            return
+        for text in recent:
+            action = self.recent_menu.addAction(Path(text).name)
+            action.setToolTip(text)
+            action.triggered.connect(lambda checked=False, path=text: self.open_path(Path(path)))
+
+    def _update_chrome(self) -> None:
+        dirty = self.repo is not None and is_dirty(self.repo)
+        if self.repo is None:
+            self.setWindowTitle("Tsugi Media")
+            self.repo_label.setText("No repository")
+            self.statusBar().showMessage("Open a folder that holds media.yaml")
+        else:
+            mark = " *" if dirty else ""
+            self.setWindowTitle(f"{self.repo.name}{mark} — Tsugi Media")
+            self.repo_label.setText(f"{self.repo.name}    {self.repo.path}")
+            problems = sum(1 for row in self.rows if row.problem)
+            warnings = sum(1 for row in self.rows if row.warning or row.caption_status == "missing")
+            missing = len(missing_files(self.repo)) if self.repo else 0
+            new = len(discovered_files(self.repo)) if self.repo else 0
+            state = "unsaved" if dirty else "saved"
+            self.statusBar().showMessage(
+                f"{len(self.rows)} items, {problems} problems, {warnings} caption notes, "
+                f"{missing} missing files, {new} not in manifest, {state}"
+            )
+        has_repo = self.repo is not None
+        self.act_save.setEnabled(has_repo)
+        self.act_revert.setEnabled(has_repo)
+        self.act_refresh.setEnabled(has_repo)
+        self.act_validate.setEnabled(has_repo)
+        self.act_add.setEnabled(has_repo)
+        self.act_add_all.setEnabled(has_repo)
+        self._update_archive_actions()
+        self.act_play.setEnabled(has_repo)
+        self.act_caption.setEnabled(has_repo)
+        self.act_reveal.setEnabled(has_repo)
+        self.act_copy_key.setEnabled(has_repo)
+        self.act_copy_file.setEnabled(has_repo)
+        self.act_expand.setEnabled(has_repo)
+        self.act_collapse.setEnabled(has_repo)
+
+    def _selected_live_item(self, message: str) -> MediaItem | None:
+        if self.repo is None:
+            return None
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current metadata or caption job to finish")
+            return None
+        item = self._current_item()
+        if item is None or not item.video_exists or not item.in_manifest:
+            self.statusBar().showMessage(message)
+            return None
+        return item
+
+    def _start_job(self, label: str, work) -> None:
+        if self._job is not None:
+            return
+        self._progress = QProgressDialog(label, None, 0, 0, self)
+        self._progress.setWindowTitle("Tsugi Media")
+        self._progress.setCancelButton(None)
+        self._progress.setMinimumDuration(0)
+        self._progress.show()
+        job = _Job(work, self)
+        self._job = job
+        job.finished_ok.connect(self._job_finished)
+        job.failed.connect(self._job_failed)
+        job.start()
+        self._update_archive_actions()
+
+    def _job_finished(self, message: str) -> None:
+        if self._progress is not None:
+            self._progress.close()
+            self._progress = None
+        selected = self._selected_rels()
+        self.reload_table(select=selected[:1], reveal=False)
+        item = self._current_item()
+        if item is not None:
+            self.editor.show_item(item.rel, item.findings, apply=False)
+        self._clear_job()
+        self._update_chrome()
+        self.statusBar().showMessage(message)
+
+    def _job_failed(self, message: str) -> None:
+        self._clear_job()
+        QMessageBox.warning(self, "Could not finish", message)
+        self._update_chrome()
+
+    def _clear_job(self) -> None:
+        if self._progress is not None:
+            self._progress.close()
+            self._progress = None
+        if self._job is not None:
+            self._job.wait(1000)
+            self._job = None
+
+    def _update_archive_actions(self) -> None:
+        item = self._current_item()
+        has_repo = self.repo is not None
+        self.act_archive.setEnabled(has_repo and item is not None and item.video_exists)
+        self.act_unarchive.setEnabled(has_repo and item is not None and item.video_status == "archived")
+        self.act_replace.setEnabled(has_repo and item is not None and item.video_status == "archived")
+        live = has_repo and item is not None and item.video_exists and item.in_manifest and self._job is None
+        self.act_metadata.setEnabled(live)
+        self.act_make_captions.setEnabled(live)
+
+
+class _Job(QThread):
+    finished_ok = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, work, parent=None) -> None:
+        super().__init__(parent)
+        self._work = work
+
+    def run(self) -> None:
+        try:
+            self.finished_ok.emit(str(self._work()))
+        except (ArchiveError, CaptionError, ManifestConflict, ManifestInvalid, OSError, RepositoryError) as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+def _rows_in_folder(rows: list[MediaItem], folder: str) -> list[MediaItem]:
+    prefix = folder.rstrip("/") + "/"
+    return [row for row in rows if row.rel == folder or row.rel.startswith(prefix)]
+
+
+def _file_values(row: MediaItem) -> list[str]:
+    return [
+        Path(row.rel).name,
+        row.logical_key,
+        row.title,
+        row.duration_text,
+        row.video_status,
+        row.caption_status,
+        row.manifest_status,
+        row.status,
+    ]
+
+
+def _paint_file(item: QTreeWidgetItem, row: MediaItem) -> None:
+    for column in range(len(COLUMNS)):
+        item.setForeground(column, CLEAR_BRUSH)
+        if row.problem:
+            item.setBackground(column, COLOR_PROBLEM)
+        elif row.video_status == "archived":
+            item.setBackground(column, COLOR_ARCHIVED)
+        elif not row.in_manifest:
+            item.setBackground(column, COLOR_NEW)
+        elif row.warning or row.caption_status in ("missing", "stale"):
+            item.setBackground(column, COLOR_WARNING)
+        else:
+            item.setBackground(column, CLEAR_BRUSH)
+    if not row.video_exists and row.video_status != "archived":
+        item.setForeground(4, COLOR_BAD)
+    if row.caption_status in ("missing", "stale"):
+        item.setForeground(5, COLOR_WARN)
+    item.setToolTip(0, row.rel)
+
+
+def _walk_items(tree: QTreeWidget) -> list[QTreeWidgetItem]:
+    found: list[QTreeWidgetItem] = []
+
+    def walk(item: QTreeWidgetItem) -> None:
+        found.append(item)
+        for index in range(item.childCount()):
+            walk(item.child(index))
+
+    for index in range(tree.topLevelItemCount()):
+        walk(tree.topLevelItem(index))
+    return found
+
+
+def _descendant_rels(item: QTreeWidgetItem) -> list[str]:
+    found: list[str] = []
+    for index in range(item.childCount()):
+        child = item.child(index)
+        if child.data(0, ROLE_KIND) == KIND_FILE:
+            rel = child.data(0, ROLE_REL)
+            if rel:
+                found.append(str(rel))
+        else:
+            found.extend(_descendant_rels(child))
+    return found
