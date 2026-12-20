@@ -81,6 +81,94 @@ class ManualTests(unittest.TestCase):
         self.assertEqual(macos_bundle_name(), "Tsugi Media")
 
 
+class StatusColorTests(unittest.TestCase):
+    def test_status_column_tints_values_that_are_not_ok(self) -> None:
+        from PySide6.QtWidgets import QApplication, QTreeWidgetItem
+
+        from tvapp.qt_bootstrap import apply_theme, theme_colors
+        from tvapp.window import _paint_file
+        from tvutil.repository import MediaItem
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        ok = MediaItem(
+            rel="clip.m4v",
+            in_manifest=True,
+            video_exists=True,
+            logical_key="clip",
+            title="Clip",
+            duration_text="0:01",
+            caption_status="present",
+            video_status="present",
+            manifest_status="yes",
+            status="ok",
+        )
+        warn = MediaItem(
+            rel="clip.m4v",
+            in_manifest=True,
+            video_exists=True,
+            logical_key="clip",
+            title="Clip",
+            duration_text="0:01",
+            caption_status="missing",
+            video_status="present",
+            manifest_status="yes",
+            status="no captions",
+            warning=True,
+        )
+        ok_item = QTreeWidgetItem()
+        warn_item = QTreeWidgetItem()
+        _paint_file(ok_item, ok)
+        _paint_file(warn_item, warn)
+        self.assertNotEqual(warn_item.foreground(7).color().name(), ok_item.foreground(7).color().name())
+        self.assertEqual(warn_item.foreground(7).color().name(), theme_colors()["status_warn"].lower())
+
+
+class InventoryColumnTests(unittest.TestCase):
+    def test_name_key_and_title_start_wider_without_fitting_every_value(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import COLUMN_WIDTHS, COLUMNS, TREE_INDENT, MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        window = MainWindow()
+        widths = {name: window.tree.columnWidth(index) for index, name in enumerate(COLUMNS)}
+        indent = window.tree.indentation()
+        window.close()
+        self.assertEqual(indent, TREE_INDENT)
+        self.assertLess(indent, 20)
+        self.assertEqual(widths["Name"], COLUMN_WIDTHS[0])
+        self.assertEqual(widths["Key"], COLUMN_WIDTHS[1])
+        self.assertEqual(widths["Title"], COLUMN_WIDTHS[2])
+        self.assertGreater(widths["Name"], widths["Key"])
+        self.assertEqual(widths["Title"], widths["Key"])
+        self.assertGreater(widths["Name"], widths["Duration"])
+        self.assertGreater(widths["Key"], widths["Video"])
+        self.assertGreater(widths["Title"], widths["Captions"])
+
+    def test_window_opens_with_a_fifty_fifty_split(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        window = MainWindow()
+        window.resize(1200, 760)
+        sizes = window._splitter_sizes()
+        window.close()
+        self.assertEqual(sizes, [600, 600])
+
+
 class ReplaceNameTests(unittest.TestCase):
     def test_replace_asks_when_the_incoming_name_differs(self) -> None:
         from PySide6.QtWidgets import QApplication

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -65,6 +66,9 @@ from tvapp.manual import ABOUT_TITLE, ManualDialog, about_text
 from tvutil.describe import caption_hash_stale, drafts_broken
 
 COLUMNS = ("Name", "Key", "Title", "Duration", "Video", "Captions", "In manifest", "Status")
+# Modest starting widths. Long names and titles stay elided until the column is dragged.
+COLUMN_WIDTHS = (200, 160, 160, 80, 72, 90, 96, 120)
+TREE_INDENT = 12
 RECENT_LIMIT = 8
 ROLE_REL = Qt.UserRole
 ROLE_KIND = Qt.UserRole + 1
@@ -268,7 +272,12 @@ class MainWindow(QMainWindow):
         self.tree.setUniformRowHeights(True)
         self.tree.setRootIsDecorated(True)
         self.tree.setItemsExpandable(True)
-        self.tree.header().setStretchLastSection(True)
+        self.tree.setIndentation(TREE_INDENT)
+        header = self.tree.header()
+        header.setStretchLastSection(True)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for index, width in enumerate(COLUMN_WIDTHS):
+            self.tree.setColumnWidth(index, width)
         self.tree.itemSelectionChanged.connect(self._selection_changed)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
@@ -292,8 +301,8 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(self.tree)
         self.splitter.addWidget(self.editor)
         self.tree.setMinimumWidth(320)
-        self.splitter.setStretchFactor(0, 3)
-        self.splitter.setStretchFactor(1, 3)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 1)
         layout.addWidget(self.splitter, 1)
         self.setCentralWidget(central)
         self.setStatusBar(QStatusBar())
@@ -318,13 +327,7 @@ class MainWindow(QMainWindow):
                 self.resize(screen.availableGeometry().size() * 0.8)
             else:
                 self.resize(1200, 760)
-        splitter = self.settings.value("splitter")
-        if splitter is not None:
-            self.splitter.restoreState(splitter)
-        sizes = self.splitter.sizes()
-        if len(sizes) == 2 and sizes[1] < 420:
-            total = max(sum(sizes), 900)
-            self.splitter.setSizes([max(total - 460, 320), 460])
+        self.splitter.setSizes(self._splitter_sizes())
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._job is not None:
@@ -613,14 +616,15 @@ class MainWindow(QMainWindow):
         self.editor.apply_pending()
         rel = item.rel
         force = item.caption_status == "present"
+        batch = "To make captions for every video that needs them, run tv captions --apply in a terminal."
         if force and not self._ask(
             "Make captions",
-            f"{rel} already has captions. Transcribe it again with Whisper?",
+            f"{rel} already has captions. Transcribe it again with Whisper?\n\n{batch}",
         ):
             return
         if not force and not self._ask(
             "Make captions",
-            f"Transcribe {rel} with Whisper? This can take a few minutes.",
+            f"Transcribe {rel} with Whisper? This can take a few minutes.\n\n{batch}",
         ):
             return
 
@@ -648,15 +652,20 @@ class MainWindow(QMainWindow):
         entry = self.repo.folder.entries.get(rel)
         broken = isinstance(entry, dict) and drafts_broken(entry)
         stale = isinstance(entry, dict) and caption_hash_stale(self.repo.folder, rel, entry)
+        batch = "To draft AI text for every video that needs it, run tv describe --apply in a terminal."
         if broken:
-            prompt = f"The AI draft for {rel} is broken. Generate it again from the caption transcript?"
+            prompt = (
+                f"The AI draft for {rel} is broken. Generate it again from the caption transcript?\n\n{batch}"
+            )
         elif stale:
             prompt = (
                 f"The caption transcript for {rel} changed since the AI draft. "
-                "Generate it again?"
+                f"Generate it again?\n\n{batch}"
             )
         else:
-            prompt = f"Regenerate the AI title, description, and tags for {rel} from the caption transcript?"
+            prompt = (
+                f"Regenerate the AI title, description, and tags for {rel} from the caption transcript?\n\n{batch}"
+            )
         if not self._ask("Generate AI Text", prompt):
             return
 
@@ -821,8 +830,6 @@ class MainWindow(QMainWindow):
         self._label_folders(folders, rows)
         self._label_collection(root, rows)
         self.tree.sortItems(0, Qt.AscendingOrder)
-        for index in range(self.tree.columnCount()):
-            self.tree.resizeColumnToContents(index)
         self.tree.setSortingEnabled(sorting)
         if expand_all or not self._expansion_known:
             self.tree.expandAll()
@@ -835,6 +842,12 @@ class MainWindow(QMainWindow):
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
         self._filling = False
         self._selection_changed()
+
+    def _splitter_sizes(self) -> list[int]:
+        """Open with a 50/50 split between the inventory and the details pane."""
+        total = max(self.width(), 900)
+        left = total // 2
+        return [left, total - left]
 
     def _collection_item(self) -> QTreeWidgetItem:
         name = self.repo.name if self.repo is not None else "Collection"
@@ -902,8 +915,12 @@ class MainWindow(QMainWindow):
                 item.setText(7, f"{problems} problem{'s' if problems != 1 else ''}")
             elif warnings:
                 item.setText(7, f"{warnings} caption note{'s' if warnings != 1 else ''}")
+                item.setForeground(7, _status_color("status_warn"))
             else:
                 item.setText(7, "ok")
+                item.setForeground(7, CLEAR_BRUSH)
+            if problems:
+                item.setForeground(7, _status_color("status_bad"))
             item.setToolTip(0, path)
 
     def _label_collection(self, root: QTreeWidgetItem, rows: list[MediaItem]) -> None:
@@ -911,8 +928,10 @@ class MainWindow(QMainWindow):
         root.setText(2, f"{len(rows)} item{'s' if len(rows) != 1 else ''}")
         if problems:
             root.setText(7, f"{problems} problem{'s' if problems != 1 else ''}")
+            root.setForeground(7, _status_color("status_bad"))
         else:
             root.setText(7, "collection")
+            root.setForeground(7, CLEAR_BRUSH)
 
     def _selection_changed(self) -> None:
         if self._filling:
@@ -1317,6 +1336,9 @@ def _paint_file(item: QTreeWidgetItem, row: MediaItem) -> None:
         item.setForeground(4, _status_color("status_bad"))
     if row.caption_status in ("missing", "stale"):
         item.setForeground(5, _status_color("status_warn"))
+    if row.status not in ("ok", "archived"):
+        tone = "status_bad" if row.problem or not row.video_exists else "status_warn"
+        item.setForeground(7, _status_color(tone))
     item.setToolTip(0, row.rel)
 
 
