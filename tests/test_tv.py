@@ -13,6 +13,7 @@ from tvutil.captions import apply_rules, load_rules, note_caption, plan as capti
 from tvutil.catalog import (
     add_missing,
     apply_meta,
+    file_sha256,
     logical_key_from_path,
     open_folder,
     problems,
@@ -20,9 +21,16 @@ from tvutil.catalog import (
     save,
 )
 from tvutil.describe import (
+    AI_CAPTION_SHA,
     assign_draft,
     assign_tags,
+    caption_hash_stale,
+    context_overflow,
+    describe,
+    draft_broken,
+    drafts_broken,
     drafts_complete,
+    fit_transcript,
     llama_argv,
     parse_draft,
     plan as describe_plan,
@@ -232,10 +240,25 @@ class DescribeTests(unittest.TestCase):
         self.assertIn("--simple-io", command)
         self.assertEqual(command[command.index("--reasoning") + 1], "off")
         self.assertIn("--no-display-prompt", command)
-        self.assertEqual(command[command.index("-c") + 1], "8192")
+        self.assertEqual(command[command.index("-c") + 1], "32768")
         self.assertEqual(command[command.index("-n") + 1], "512")
         self.assertEqual(command[command.index("-m") + 1], "/models/q.gguf")
         self.assertEqual(command[command.index("-f") + 1], "/tmp/prompt.txt")
+
+    def test_long_transcript_is_shortened_to_fit_context(self) -> None:
+        overflow = context_overflow(
+            "Error: request (16340 tokens) exceeds the available context size (8192 tokens), try increasing it"
+        )
+        self.assertIsNotNone(overflow)
+        assert overflow is not None
+        self.assertEqual(overflow.requested, 16340)
+        self.assertEqual(overflow.available, 8192)
+        transcript = ("lecture word " * 4000).strip()
+        fitted = fit_transcript(transcript, overflow.requested, overflow.available)
+        self.assertLess(len(fitted), len(transcript))
+        self.assertIn("\n...\n", fitted)
+        self.assertTrue(fitted.startswith("lecture word"))
+        self.assertTrue(fitted.endswith("lecture word"))
 
     def test_parse_json_draft(self) -> None:
         raw = """Here you go:
@@ -297,6 +320,17 @@ Menus and crispy forms come next.
             "title_ai": "draft",
             "description_ai": "draft",
         }))
+        broken = {
+            "title": "A Reading of Chapter 7",
+            "description": "Kept.",
+            "title_ai": "Loading model... (46:02)",
+            "description_ai": "available commands:\n  /exit or Ctrl+C",
+            "tags": "cc4e",
+        }
+        self.assertTrue(draft_broken(broken["title_ai"]))
+        self.assertTrue(drafts_broken(broken))
+        self.assertFalse(drafts_complete(broken))
+        self.assertFalse(draft_broken("C Standard I/O Library"))
 
     def test_assign_draft_keeps_an_existing_title(self) -> None:
         entry = {"title": "old", "tags": "djf26, si357", "duration": 474, "description": "Kept.\n"}
@@ -336,6 +370,57 @@ Menus and crispy forms come next.
                 [("clip.m4v", "draft from captions/clip.txt")],
             )
 
+    def test_describe_adopts_a_hash_and_redrafts_when_the_caption_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "clip.m4v").write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            transcript = captions / "clip.txt"
+            transcript.write_text("hello\n", encoding="utf-8")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    title_ai: Clip draft\n"
+                "    tags: python\n"
+                "    size: 11\n"
+                "    description: |\n"
+                "      Kept.\n"
+                "    description_ai: |\n"
+                "      Draft.\n",
+                encoding="utf-8",
+            )
+            opened = open_folder(folder)
+            self.assertEqual(describe_plan(opened, only=[], force=False), [("clip.m4v", "adopt hash")])
+            self.assertFalse(caption_hash_stale(opened, "clip.m4v", opened.entries["clip.m4v"]))
+            findings = check_folder(opened, hashes=False)
+            self.assertEqual(problems(findings), [])
+            self.assertEqual(findings, [])
+
+            failures, wrote = describe(opened, only=[], force=False, model=None, timeout=1)
+            self.assertEqual(failures, 0)
+            self.assertEqual(wrote, 1)
+            digest = file_sha256(transcript)
+            self.assertEqual(opened.entries["clip.m4v"][AI_CAPTION_SHA], digest)
+            self.assertEqual(opened.entries["clip.m4v"]["title_ai"], "Clip draft")
+            self.assertEqual(describe_plan(opened, only=[], force=False), [("clip.m4v", "have drafts")])
+
+            transcript.write_text("hello again\n", encoding="utf-8")
+            self.assertTrue(caption_hash_stale(opened, "clip.m4v", opened.entries["clip.m4v"]))
+            self.assertEqual(
+                describe_plan(opened, only=[], force=False),
+                [("clip.m4v", "draft from captions/clip.txt  caption hash changed")],
+            )
+            noted = check_folder(opened, hashes=False)
+            self.assertEqual(problems(noted), [])
+            self.assertEqual(len(noted), 1)
+            self.assertEqual(noted[0].kind, "describe")
+            text = dumps([], opened.doc)
+            self.assertIn(AI_CAPTION_SHA, text)
+            self.assertLess(text.index("title_ai"), text.index(AI_CAPTION_SHA))
+
 
 class CliTests(unittest.TestCase):
     def test_check_tells_you_to_init_a_new_video(self) -> None:
@@ -365,6 +450,45 @@ class CliTests(unittest.TestCase):
             hashed = subprocess.run([str(TV), "check", "--hashes", str(folder)], capture_output=True, text=True)
             self.assertIn("Run tv meta --all, then tv meta --all --apply.", hashed.stdout)
             self.assertNotIn("tv meta, then tv meta --apply.", hashed.stdout)
+
+    def test_describe_apply_adopts_a_caption_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "clip.m4v").write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            (captions / "clip.txt").write_text("hello\n", encoding="utf-8")
+            yaml_path = folder / "media.yaml"
+            yaml_path.write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    title_ai: Clip draft\n"
+                "    tags: python\n"
+                "    size: 11\n"
+                "    description: |\n"
+                "      Kept.\n"
+                "    description_ai: |\n"
+                "      Draft.\n",
+                encoding="utf-8",
+            )
+            dry = subprocess.run([str(TV), "describe", str(folder)], capture_output=True, text=True)
+            self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+            self.assertIn("adopt hash  clip.m4v", dry.stdout)
+            applied = subprocess.run(
+                [str(TV), "describe", "--apply", str(folder)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertIn("adopt  clip.m4v  ai_caption_sha256", applied.stdout)
+            self.assertIn("Wrote ", applied.stdout)
+            text = yaml_path.read_text(encoding="utf-8")
+            self.assertIn("ai_caption_sha256:", text)
+            self.assertIn("title_ai: Clip draft", text)
+            again = subprocess.run([str(TV), "describe", str(folder)], capture_output=True, text=True)
+            self.assertIn("have drafts  clip.m4v", again.stdout)
 
     def test_all_dry_run_does_not_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -401,6 +525,7 @@ class CliTests(unittest.TestCase):
             (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
             (captions / "clip.txt").write_text("hello\n", encoding="utf-8")
             yaml_path = folder / "media.yaml"
+            digest = file_sha256(captions / "clip.txt")
             yaml_path.write_text(
                 "entries:\n"
                 "  clip.m4v:\n"
@@ -412,6 +537,7 @@ class CliTests(unittest.TestCase):
                 "    sha256: abc\n"
                 "    duration: 1\n"
                 "    duration_text: '0:01'\n"
+                f"    ai_caption_sha256: {digest}\n"
                 "    description_ai: |\n"
                 "      Draft.\n"
                 "    description: |\n"

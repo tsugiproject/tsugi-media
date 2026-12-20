@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tvutil.captions import transcribe
-from tvutil.describe import describe
+from tvutil.describe import caption_hash_stale, describe, drafts_broken
 from tvutil.catalog import (
     NEW_FILE_COMMENT,
     Folder,
@@ -60,6 +60,7 @@ ENTRY_TEXT_FIELDS = (
     "tags_ai",
     "caption_at",
     "caption_by",
+    "ai_caption_sha256",
 )
 ENTRY_INT_FIELDS = ("size", "duration", "caption_media_size")
 ENTRY_BLOCK_FIELDS = ("description", "description_ai")
@@ -861,7 +862,15 @@ def _item(folder: Folder, rel: str, findings: list) -> MediaItem:
     manifest_status = "yes" if in_manifest else "no"
     details = [f"{item.kind}: {item.detail}" for item in findings]
     problem_kinds = {item.kind for item in problems(findings)}
-    warning = any(item.kind == "captions" for item in findings)
+    warning = any(item.kind in ("captions", "describe") for item in findings)
+    broken_ai = in_manifest and isinstance(raw, dict) and drafts_broken(entry)
+    stale_ai = in_manifest and isinstance(raw, dict) and caption_hash_stale(folder, rel, entry)
+    if broken_ai:
+        warning = True
+        details.append("AI draft is broken")
+    if stale_ai:
+        warning = True
+        details.append("AI draft is older than the caption")
     problem = bool(problem_kinds) or (in_manifest and not isinstance(raw, dict))
     if archived:
         caption_status = "archived"
@@ -876,7 +885,9 @@ def _item(folder: Folder, rel: str, findings: list) -> MediaItem:
                 + ", ".join(part for part in (archived_at, archived_file) if part)
             )
     else:
-        status = _status_label(in_manifest, video_exists, caption_status, problem_kinds, warning)
+        status = _status_label(
+            in_manifest, video_exists, caption_status, problem_kinds, warning, broken_ai, stale_ai
+        )
     return MediaItem(
         rel=rel,
         in_manifest=in_manifest,
@@ -917,6 +928,8 @@ def _status_label(
     caption_status: str,
     problem_kinds: set[str],
     warning: bool,
+    broken_ai: bool = False,
+    stale_ai: bool = False,
 ) -> str:
     labels: list[str] = []
     if not in_manifest:
@@ -937,6 +950,10 @@ def _status_label(
         labels.append("no captions")
     elif caption_status == "stale":
         labels.append("stale captions")
+    if broken_ai:
+        labels.append("broken AI draft")
+    if stale_ai:
+        labels.append("stale AI draft")
     if not labels:
         return "ok"
     return ", ".join(labels)

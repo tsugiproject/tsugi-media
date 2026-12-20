@@ -115,7 +115,7 @@ tv-media
 
 `logical_key` is the public id. `12-HTTP/12-HTTP-A.m4v` becomes `12_HTTP_12_HTTP_A`. Edit the key in `media.yaml` when you want a shorter id such as `DJF26_12`. The key has to be unique inside the file, and it can use only letters, numbers, and `._-`.
 
-Then captions, then a title draft. Keep a lecture to about 30 minutes when you want `tv describe` to draft from it. Whisper will still transcribe a longer recording. Omit `--apply` first when you want the list of what would run.
+Then captions, then a title draft. `tv describe` can take a long lecture transcript. If the transcript still does not fit the model context, the draft uses the start and end of the lecture. Whisper will still transcribe a longer recording. Omit `--apply` first when you want the list of what would run.
 
 ```bash
 tv captions
@@ -124,13 +124,13 @@ tv describe
 tv describe --apply
 ```
 
-`tv all` is those steps in order: init, meta, captions, describe. `tv all --apply` writes the catalog, transcribes videos that need captions, and drafts titles that are still blank.
+`tv all` is those steps in order: init, meta, captions, describe. `tv all --apply` writes the catalog, transcribes videos that need captions, adopts a caption hash for a finished draft, and drafts titles that are still blank or whose caption hash changed.
 
 ## A video you re-recorded
 
 Replace the file in place and keep the same path. The entry, the `logical_key`, and the caption path all stay tied to that name. A new filename is a new video: `tv init` adds it, and the old name shows up as missing.
 
-`tv check` then reports two things. The byte size in `media.yaml` no longer matches the file, and that is a failure. When `caption_media_size` is set and no longer matches, the caption is reported too, and that line is a warning. The catalog can match the files while the caption is still stale.
+`tv check` then reports two things. The byte size in `media.yaml` no longer matches the file, and that is a failure. When `caption_media_size` is set and no longer matches, the caption is reported too, and that line is a warning. When `ai_caption_sha256` no longer matches `captions/<same-path>.txt`, the AI draft is reported the same way. The catalog can match the files while the caption or the AI draft is still stale.
 
 Refresh the file's metadata, including the new length. `tv meta --apply` updates `size` and `sha256` when the size changed, and it leaves a duration that is already stored. `--all` re-reads the length. `--only` keeps that to the file you replaced:
 
@@ -155,7 +155,7 @@ tv captions --apply --force --only 2026-11-16-Week12.m4v
 
 To keep a caption you made elsewhere and start tracking it, set `caption_media_size` to the file's current size, `caption_at` to the date, and `caption_by` to `rev`. A later size change will then show up in `tv check` and `tv captions`.
 
-Your title, description, and tags stay. A new draft is written to `title_ai`, `description_ai`, and `tags_ai`. If those drafts are already filled, pass `--force` or the run skips the video. Run this after `tv meta --all`, so the clock on the title is the new length, as in `Owned rows (7:54)`.
+Your title, description, and tags stay. A new draft is written to `title_ai`, `description_ai`, and `tags_ai`. `ai_caption_sha256` records the caption transcript that produced the draft. If that transcript later changes, `tv describe` drafts the AI fields again without `--force`. A finished draft with no stored hash is adopted on the next `--apply`: the current hash is written and the text stays. A broken draft, such as `Loading model...` or the llama-cli banner, is drafted again without `--force`. Pass `--force` when the hint, model, or prompt changed and the caption did not. Run this after `tv meta --all`, so the clock on the title is the new length, as in `Owned rows (7:54)`.
 
 ```bash
 tv describe --apply --force --only 2026-11-16-Week12.m4v
@@ -163,6 +163,6 @@ tv describe --apply --force --only 2026-11-16-Week12.m4v
 
 Copy a draft into `title`, `description`, or `tags` when you want that text to be the one Tsugi Video shows.
 
-`tv all --apply` does the safe half of this on its own: it updates `size` and `sha256`, and it transcribes again when `caption_media_size` is stale. It leaves a stored duration alone, and it leaves a finished title draft alone. Use the `--only` commands above when the new recording should also get a new length and a new draft.
+`tv all --apply` does the safe half of this on its own: it updates `size` and `sha256`, and it transcribes again when `caption_media_size` is stale. After a new caption, it drafts again when `ai_caption_sha256` no longer matches the transcript. It leaves a stored duration alone. Use the `--only` commands above when the new recording should also get a new length.
 
 Upload the folder again when `media.yaml` and `captions/` match the new file. Tsugi Video reads the `.vtt` that is already there.

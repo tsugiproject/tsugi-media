@@ -254,6 +254,16 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
                         f"caption_media_size {caption_size}; file is {disk_size}; tv captions will transcribe again",
                     )
                 )
+        transcript = folder.path / Path(caption_rel(rel)).with_suffix(".txt")
+        stored_ai = text_of(entry.get("ai_caption_sha256")).lower()
+        if transcript.is_file() and stored_ai and stored_ai != file_sha256(transcript):
+            findings.append(
+                Finding(
+                    "describe",
+                    rel,
+                    "ai_caption_sha256 does not match the caption transcript; tv describe will draft again",
+                )
+            )
     for rel in on_disk:
         if rel not in entries:
             findings.append(Finding("new", rel, "in the folder, not in media.yaml"))
@@ -261,8 +271,8 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
 
 
 def problems(findings: list[Finding]) -> list[Finding]:
-    """Captions are optional. The server transcribes a video that has none."""
-    return [item for item in findings if item.kind != "captions"]
+    """Captions and a stale AI draft are warnings. The catalog can still match the files."""
+    return [item for item in findings if item.kind not in ("captions", "describe")]
 
 
 def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str]:

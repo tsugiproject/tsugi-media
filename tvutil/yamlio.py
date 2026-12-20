@@ -223,6 +223,7 @@ _ENTRY_FIRST = (
     "caption_media_size",
     "caption_at",
     "caption_by",
+    "ai_caption_sha256",
 )
 
 

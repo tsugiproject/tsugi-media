@@ -5,7 +5,11 @@ llama.cpp (`llama-cli --single-turn`) writes the words from a local GGUF file.
 A blank title and description are filled in. If either is already set, those
 stay put and the draft is stored as `title_ai` and `description_ai`.
 A blank tags field is filled. Tags that are already set stay put, and the
-draft is stored as `tags_ai`.
+draft is stored as `tags_ai`. After a successful draft, `ai_caption_sha256`
+records the transcript that was used. A later run drafts again when that
+hash no longer matches `captions/<same-path>.txt`. A finished draft with no
+stored hash is adopted: the current hash is written and the text is left
+alone.
 """
 
 from __future__ import annotations
@@ -18,10 +22,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from tvutil.catalog import Folder, as_int, caption_rel, entry_map, text_of, title_clock, videos_in
+from tvutil.catalog import Folder, as_int, caption_rel, entry_map, file_sha256, text_of, title_clock, videos_in
+
+AI_CAPTION_SHA = "ai_caption_sha256"
 
 DEFAULT_PREDICT = os.environ.get("LLAMA_PREDICT", "512")
-DEFAULT_CTX = os.environ.get("LLAMA_CTX", "8192")
+# Qwen3-4B is trained to 40,960 tokens. 8,192 was cutting off long lectures.
+DEFAULT_CTX = os.environ.get("LLAMA_CTX", "32768")
+_OVERFLOW = re.compile(
+    r"request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)"
+)
 
 _CLOCK = re.compile(r"\s*\((?:\d+:)+\d+\)\s*$")
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -30,6 +40,15 @@ _BRACKETS = re.compile(r"<[^>\n]*>")
 
 def transcript_rel(video_rel: str) -> str:
     return str(Path(caption_rel(video_rel)).with_suffix(".txt"))
+
+
+def caption_hash_stale(folder: Folder, rel: str, entry: dict) -> bool:
+    """True when a stored AI caption hash no longer matches the transcript."""
+    transcript = folder.path / transcript_rel(rel)
+    stored = text_of(entry.get(AI_CAPTION_SHA)).lower()
+    if not transcript.is_file() or not stored:
+        return False
+    return stored != file_sha256(transcript)
 
 
 def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str]]:
@@ -47,10 +66,18 @@ def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str
             rows.append((rel, f"missing {transcript_rel(rel)}"))
             continue
         entry = entry_map(folder.entries[rel], rel)
-        if drafts_complete(entry) and not force:
-            rows.append((rel, "have drafts"))
+        if force or not drafts_complete(entry):
+            rows.append((rel, f"draft from {transcript_rel(rel)}"))
             continue
-        rows.append((rel, f"draft from {transcript_rel(rel)}"))
+        stored = text_of(entry.get(AI_CAPTION_SHA)).lower()
+        current = file_sha256(transcript)
+        if not stored:
+            rows.append((rel, "adopt hash"))
+            continue
+        if stored != current:
+            rows.append((rel, f"draft from {transcript_rel(rel)}  caption hash changed"))
+            continue
+        rows.append((rel, "have drafts"))
     return rows
 
 
@@ -62,31 +89,46 @@ def describe(
     model: str | None,
     timeout: int,
 ) -> tuple[int, int]:
-    """Run llama-cli and store the draft on each selected entry.
+    """Adopt a caption hash, or run llama-cli and store the draft.
 
-    Returns ``(failures, written)``.
+    Returns ``(failures, written)``. A finished draft with no stored hash is
+    adopted without llama-cli. A hash that no longer matches the transcript
+    is drafted again.
     """
-    binary = find_llama()
-    chosen = resolve_model(model)
-    print(f"llama: {binary}")
-    print(f"model: {chosen}")
+    rows = plan(folder, only=only, force=force)
+    need_llama = any(state.startswith("draft ") for _rel, state in rows)
+    binary = ""
+    chosen = Path()
+    if need_llama:
+        binary = find_llama()
+        chosen = resolve_model(model)
+        print(f"llama: {binary}")
+        print(f"model: {chosen}")
     hint = text_of(folder.doc.get("course_hint"))
     failures = 0
     wrote = 0
-    for rel, state in plan(folder, only=only, force=force):
+    for rel, state in rows:
+        transcript_path = folder.path / transcript_rel(rel)
+        if state == "adopt hash":
+            entry = entry_map(folder.entries[rel], rel)
+            entry[AI_CAPTION_SHA] = file_sha256(transcript_path)
+            folder.entries[rel] = entry
+            wrote += 1
+            print(f"adopt  {rel}  {AI_CAPTION_SHA}")
+            continue
         if not state.startswith("draft "):
             print(f"skip  {rel}  {state}")
             if state.startswith("missing"):
                 failures += 1
             continue
-        transcript = (folder.path / transcript_rel(rel)).read_text(encoding="utf-8").strip()
+        transcript = transcript_path.read_text(encoding="utf-8").strip()
         if not transcript:
             print(f"skip  {rel}  empty transcript")
             failures += 1
             continue
         print(f"run   {rel}")
         try:
-            raw = llama_complete(binary, chosen, prompt_for(hint, transcript), timeout)
+            raw = draft_from_transcript(binary, chosen, hint, transcript, timeout)
             title, description, tags = parse_draft(raw)
         except SystemExit as exc:
             print(f"fail  {rel}  {exc}")
@@ -95,6 +137,7 @@ def describe(
         entry = entry_map(folder.entries[rel], rel)
         placed = assign_draft(entry, title, description)
         tag_field = assign_tags(entry, tags, text_of(folder.doc.get("extra_tags")))
+        entry[AI_CAPTION_SHA] = file_sha256(transcript_path)
         folder.entries[rel] = entry
         wrote += 1
         print(f"      {placed}  {entry[placed]}")
@@ -113,9 +156,36 @@ def drafts_complete(entry: dict) -> bool:
     """True when another run would not fill a blank title, description, or tags."""
     if catalog_blank(entry):
         return False
+    if drafts_broken(entry):
+        return False
     if not text_of(entry.get("title_ai")) or not text_of(entry.get("description_ai")):
         return False
     return text_of(entry.get("tags")) != "" or text_of(entry.get("tags_ai")) != ""
+
+
+def drafts_broken(entry: dict) -> bool:
+    """True when a stored draft is llama-cli wreckage rather than a title or description."""
+    return any(
+        draft_broken(text_of(entry.get(field)))
+        for field in ("title", "title_ai", "description", "description_ai", "tags_ai")
+    )
+
+
+def draft_broken(text: str) -> bool:
+    """True when text is a failed llama-cli session, not a catalog draft."""
+    if not text:
+        return False
+    lowered = text.casefold()
+    markers = (
+        "loading model",
+        "available commands:",
+        "/exit or ctrl+c",
+        "exceeds the available context size",
+        "[ prompt:",
+        "modalities :",
+        "▄▄ ▄▄",
+    )
+    return any(marker in lowered for marker in markers)
 
 
 def assign_draft(entry: dict, title: str, description: str) -> str:
@@ -183,6 +253,45 @@ def bare_title(title: str) -> str:
     return _CLOCK.sub("", title).strip()
 
 
+def draft_from_transcript(
+    binary: str,
+    model: Path,
+    hint: str,
+    transcript: str,
+    timeout: int,
+) -> str:
+    """Ask llama-cli for a draft. Shorten the transcript if it overflows context."""
+    try:
+        return llama_complete(binary, model, prompt_for(hint, transcript), timeout)
+    except ContextOverflow as exc:
+        fitted = fit_transcript(transcript, exc.requested, exc.available)
+        if fitted == transcript:
+            raise SystemExit(str(exc)) from exc
+        print(
+            f"      transcript shortened from {exc.requested} tokens "
+            f"to fit {exc.available}"
+        )
+        return llama_complete(binary, model, prompt_for(hint, fitted), timeout)
+
+
+def fit_transcript(transcript: str, requested: int, available: int) -> str:
+    """Keep the start and end of a transcript that does not fit the context.
+
+    ``requested`` is the token count llama-cli reported for the whole prompt.
+    Leave room for the reply named by ``-n``.
+    """
+    predict = int(DEFAULT_PREDICT)
+    budget = max(available - predict - 64, 256)
+    if requested <= budget or not transcript:
+        return transcript
+    keep = max(int(len(transcript) * budget / requested), 200)
+    if keep >= len(transcript):
+        return transcript
+    head = keep * 2 // 3
+    tail = keep - head
+    return transcript[:head].rstrip() + "\n...\n" + transcript[-tail:].lstrip()
+
+
 def prompt_for(hint: str, transcript: str) -> str:
     context = f"\nCourse context: {hint}\n" if hint else "\n"
     return f"""Generate a short title, a one-paragraph description, and tags for this educational video.
@@ -227,6 +336,8 @@ def parse_draft(raw: str) -> tuple[str, str, str]:
     description = clean_text(description).strip()
     if not title or not description:
         raise SystemExit("the draft title or description was empty")
+    if draft_broken(title) or draft_broken(description):
+        raise SystemExit("llama-cli returned a broken draft")
     return title, description, clean_tags(tags)
 
 
@@ -248,6 +359,8 @@ def parse_json_draft(text: str) -> tuple[str, str, str] | None:
     title = one_line(clean_text(title))
     description = clean_text(description).strip()
     if not title or not description:
+        return None
+    if draft_broken(title) or draft_broken(description):
         return None
     return title, description, clean_tags(tags_text(data.get("tags")))
 
@@ -308,6 +421,24 @@ def llama_argv(binary: str, model: Path, prompt_file: Path) -> list[str]:
     ]
 
 
+class ContextOverflow(SystemExit):
+    """llama-cli refused a prompt that does not fit ``-c``."""
+
+    def __init__(self, requested: int, available: int) -> None:
+        self.requested = requested
+        self.available = available
+        super().__init__(
+            f"request ({requested} tokens) exceeds the available context size ({available} tokens)"
+        )
+
+
+def context_overflow(text: str) -> ContextOverflow | None:
+    match = _OVERFLOW.search(text)
+    if match is None:
+        return None
+    return ContextOverflow(int(match.group(1)), int(match.group(2)))
+
+
 def llama_complete(binary: str, model: Path, prompt: str, timeout: int) -> str:
     with tempfile.TemporaryDirectory(prefix="tv-llama-") as tmp:
         prompt_file = Path(tmp) / "prompt.txt"
@@ -317,6 +448,10 @@ def llama_complete(binary: str, model: Path, prompt: str, timeout: int) -> str:
             result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             raise SystemExit(f"llama-cli timed out after {timeout}s") from exc
+    combined = f"{result.stdout or ''}\n{result.stderr or ''}"
+    overflow = context_overflow(combined)
+    if overflow is not None:
+        raise overflow
     if result.returncode != 0:
         tail = "\n".join((result.stderr or "").strip().splitlines()[-12:])
         raise SystemExit(tail or f"llama-cli exited {result.returncode}")

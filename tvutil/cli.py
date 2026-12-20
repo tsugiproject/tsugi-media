@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     draft = sub.add_parser("describe", help="Draft a title, description, and tags from the caption transcript")
     _folder_arg(draft)
-    draft.add_argument("--apply", action="store_true", help="Run llama-cli and write media.yaml. The default only lists transcripts.")
+    draft.add_argument("--apply", action="store_true", help="Write media.yaml. Adopts a caption hash for a finished draft, or runs llama-cli. The default only lists transcripts.")
     draft.add_argument("--force", action="store_true", help="Replace title_ai, description_ai, and tags_ai when they are already set.")
     draft.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
     draft.add_argument("--model", default=None, help="GGUF model file (default: $LLAMA_MODEL, or the only .gguf in ~/models).")
@@ -243,7 +243,7 @@ def _check(folder, *, hashes: bool) -> int:
         print(f"           {item.detail}")
     bad = problems(findings)
     if not bad:
-        print("Catalog matches the files. Captions are optional.")
+        print("Catalog matches the files. Captions and AI drafts are warnings.")
         return 0
     print(f"{len(bad)} problem{'s' if len(bad) != 1 else ''}.")
     for line in _advice(bad):
@@ -295,7 +295,7 @@ def _all(folder, *, apply: bool) -> int:
         line for line in init_notes + meta_notes if line.startswith(("add ", "meta ", "course_hint"))
     ]
     need_captions = any(state.startswith("transcribe") for _rel, state in caption_rows)
-    need_drafts = any(state.startswith("draft ") for _rel, state in draft_rows)
+    need_drafts = any(state.startswith(("draft ", "adopt ")) for _rel, state in draft_rows)
 
     if not apply:
         print("init")
@@ -336,6 +336,8 @@ def _all(folder, *, apply: bool) -> int:
         if wrote_captions:
             save(folder)
             print(f"Wrote {folder.yaml_path}")
+        draft_rows = describe_plan(folder, only=[], force=False)
+        need_drafts = any(state.startswith(("draft ", "adopt ")) for _rel, state in draft_rows)
     if need_drafts:
         print("\ndescribe")
         draft_failures, wrote = describe(

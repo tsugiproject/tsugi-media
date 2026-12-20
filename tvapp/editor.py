@@ -63,13 +63,21 @@ ITEM_META_FIELDS = (
     "logical_key",
     "caption_at",
     "caption_by",
+    "ai_caption_sha256",
     "size",
     "duration",
     "caption_media_size",
     "sha256",
     "duration_text",
 )
-COMPUTED_ENTRY_FIELDS = ("size", "duration", "duration_text", "sha256", "caption_media_size")
+COMPUTED_ENTRY_FIELDS = (
+    "size",
+    "duration",
+    "duration_text",
+    "sha256",
+    "caption_media_size",
+    "ai_caption_sha256",
+)
 LONG_COLLECTION_FIELDS = (
     "course_hint",
     "extra_tags",

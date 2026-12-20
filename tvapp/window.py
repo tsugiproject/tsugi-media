@@ -62,6 +62,7 @@ from tvutil.repository import (
 from tvapp.qt_bootstrap import theme_colors
 from tvapp.editor import DetailsEditor
 from tvapp.manual import ABOUT_TITLE, ManualDialog, about_text
+from tvutil.describe import caption_hash_stale, drafts_broken
 
 COLUMNS = ("Name", "Key", "Title", "Duration", "Video", "Captions", "In manifest", "Status")
 RECENT_LIMIT = 8
@@ -644,10 +645,19 @@ class MainWindow(QMainWindow):
             return
         self.editor.apply_pending()
         rel = item.rel
-        if not self._ask(
-            "Generate AI Text",
-            f"Regenerate the AI title, description, and tags for {rel} from the caption transcript?",
-        ):
+        entry = self.repo.folder.entries.get(rel)
+        broken = isinstance(entry, dict) and drafts_broken(entry)
+        stale = isinstance(entry, dict) and caption_hash_stale(self.repo.folder, rel, entry)
+        if broken:
+            prompt = f"The AI draft for {rel} is broken. Generate it again from the caption transcript?"
+        elif stale:
+            prompt = (
+                f"The caption transcript for {rel} changed since the AI draft. "
+                "Generate it again?"
+            )
+        else:
+            prompt = f"Regenerate the AI title, description, and tags for {rel} from the caption transcript?"
+        if not self._ask("Generate AI Text", prompt):
             return
 
         def work() -> str:

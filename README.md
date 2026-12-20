@@ -59,7 +59,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 
 | Command | What it does |
 | --- | --- |
-| `tv check` | Videos missing from `media.yaml`, entries with no file, size mismatches, duplicate keys. A missing caption, or a caption made for a different file size, is reported and is not a failure. |
+| `tv check` | Videos missing from `media.yaml`, entries with no file, size mismatches, duplicate keys. A missing caption, a caption made for a different file size, or an AI draft older than the caption transcript, is reported and is not a failure. |
 | `tv check --hashes` | Also recompute sha256. Slow on a full lecture. |
 | `tv init` | Add an entry for every video the file does not already name. Dry run. |
 | `tv init --apply` | Write those entries. Existing titles and keys are left as they are. |
@@ -71,8 +71,8 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper` on the entry. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |
 | `tv captions --apply --force` | Replace captions that already exist. |
-| `tv describe` | List videos whose caption transcript can draft a title and description. |
-| `tv describe --apply` | Run `llama-cli`. Fill a blank title and description, or store a draft in `title_ai` and `description_ai`. |
+| `tv describe` | List videos whose caption transcript can draft a title and description, whose caption hash changed, or whose finished draft still needs `ai_caption_sha256`. |
+| `tv describe --apply` | Adopt a caption hash for a finished draft, or run `llama-cli`. Fill a blank title and description, or store a draft in `title_ai` and `description_ai`. |
 | `tv describe --apply --only 2026-11-16-Week12.m4v` | One file. |
 | `tv describe --apply --force` | Replace `title_ai`, `description_ai`, and `tags_ai` when they are already set. |
 | `tv all` | Run init, meta, captions, and describe. Dry run. |
@@ -92,11 +92,11 @@ Vocabulary is one term per line. Replacement rules are `incorrect => correct`. T
 
 ## Titles and descriptions
 
-Keep a lecture to about **30 minutes or less** when you want `tv describe` to draft a title and description. The context window is 8,192 tokens and has to hold the transcript plus the reply. Around 35 minutes of talking, at the pace of these lectures, the JSON starts getting cut off. Whisper itself will still transcribe a longer recording.
+`tv describe` gives the model a 32,768-token context, enough for a long lecture transcript plus the reply. If a transcript still does not fit, the draft uses the start and end of the lecture. Whisper itself will still transcribe a longer recording.
 
 `tv describe --apply` reads `captions/<same-path>.txt` and runs `llama-cli` from llama.cpp on a GGUF file. The model is asked for JSON with a short title, a one-paragraph description, and comma-separated tags. Each tag has to be at least 3 characters. The title keeps the duration already stored on the entry, as in `Owned rows (7:54)`. Course `extra_tags` from `media.yaml` are appended, without duplicates.
 
-When `title` and `description` are both empty, those two fields are filled. When either one already has text, both are left alone and the draft is written to `title_ai` and `description_ai`. A blank `tags` field is filled. Tags that are already set stay put, and the draft is written to `tags_ai`. A later run skips an entry that already has its AI fields and its tags unless you pass `--force`.
+When `title` and `description` are both empty, those two fields are filled. When either one already has text, both are left alone and the draft is written to `title_ai` and `description_ai`. A blank `tags` field is filled. Tags that are already set stay put, and the draft is written to `tags_ai`. After a successful draft, `ai_caption_sha256` stores the hash of `captions/<same-path>.txt`. A later run skips an entry that already has its AI fields, its tags, and a matching hash unless you pass `--force`. If the transcript hash changed, the AI fields are drafted again without `--force`. A finished draft with no stored hash is adopted: `--apply` writes the current hash and leaves the text alone. A draft that is llama-cli wreckage, such as `Loading model...` or the chat banner, is treated as unfinished and is drafted again without `--force`. `--force` is still the way to replace a draft after a hint, model, or prompt change.
 
 `bin/install-macos.sh` downloads that GGUF straight into `~/models`. `llama-cli -hf ggml-org/Qwen3-4B-GGUF:Q4_K_M` stores the same file in the Hugging Face cache at `~/.cache/huggingface` and does not copy it. A link works too:
 
@@ -114,7 +114,7 @@ The same call by hand, with the transcript in the prompt:
 llama-cli \
     -m model.gguf \
     --single-turn \
-    -c 8192 \
+    -c 32768 \
     -n 512 \
     -p "Generate a short title, a one-paragraph
     description, and tags for this educational video.
