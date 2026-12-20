@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +15,8 @@ from tvapp.app import start_folder
 from tvapp.macos import APP_NAME, macos_bundle_name, name_macos_application
 from tvapp.manual import about_text, manual_text
 from tvutil.cli import command_help, help_text
+from tests.test_repository import _write_sample
+from tvutil.repository import archive_item, open_repository, set_media_archive
 
 
 class StartFolderTests(unittest.TestCase):
@@ -75,3 +79,39 @@ class ManualTests(unittest.TestCase):
             self.skipTest("macOS application menu")
         self.assertTrue(name_macos_application(APP_NAME))
         self.assertEqual(macos_bundle_name(), "Tsugi Media")
+
+
+class ReplaceNameTests(unittest.TestCase):
+    def test_replace_asks_when_the_incoming_name_differs(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "course"
+            archive = Path(tmp) / "course-archive"
+            incoming = Path(tmp) / "lecture.mov"
+            folder.mkdir()
+            _write_sample(folder)
+            incoming.write_bytes(b"replacement mov")
+            repo = open_repository(folder)
+            set_media_archive(repo, str(archive))
+            archive_item(repo, "week/intro.m4v", when=date(2026, 12, 19))
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            window._select_rel("week/intro.m4v")
+            with patch("tvapp.window.QFileDialog.getOpenFileName", return_value=(str(incoming), "")), patch.object(
+                window, "_choose_replace_name", return_value="week/lecture.mov"
+            ) as choose:
+                window.replace_selected()
+            choose.assert_called_once_with("lecture.mov", "intro.m4v", "week/intro.mov", "week/lecture.mov")
+            self.assertEqual((folder / "week" / "lecture.mov").read_bytes(), b"replacement mov")
+            saved = open_repository(folder)
+            self.assertIn("week/lecture.mov", saved.folder.entries)
+            self.assertEqual(saved.folder.entries["week/lecture.mov"]["title"], "Intro")
+            window.close()

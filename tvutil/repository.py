@@ -755,12 +755,32 @@ def generate_ai_text(repo: Repository, rel: str) -> str:
     return title or rel
 
 
-def replace_archived(repo: Repository, rel: str, source: Path) -> str:
+def replacement_destinations(rel: str, source: Path) -> tuple[str, str]:
+    """Return the two live names a replacement can take.
+
+    The first keeps the archived stem and uses the new file's suffix.
+    The second keeps the incoming file's own name, in the same folder.
+    """
+    source = Path(source)
+    former = Path(rel).with_suffix(source.suffix).as_posix()
+    parent = Path(rel).parent
+    original = source.name if parent.as_posix() in ("", ".") else (parent / source.name).as_posix()
+    return former, original
+
+
+def replace_archived(
+    repo: Repository,
+    rel: str,
+    source: Path,
+    *,
+    dest_rel: str | None = None,
+) -> str:
     """Copy a replacement video into an archived slot and keep the entry.
 
-    The live name keeps the archived stem and takes the replacement's
-    extension. The source file is left where it is. Titles, keys, and
-    descriptions stay. Returns the live relative path of the new file.
+    By default the live name keeps the archived stem and takes the
+    replacement's extension. Pass dest_rel to keep the incoming file's
+    own name instead. The source file is left where it is. Titles, keys,
+    and descriptions stay. Returns the live relative path of the new file.
     """
     if _unsafe(rel):
         raise ArchiveError(f"{rel}: path leaves the folder")
@@ -777,7 +797,11 @@ def replace_archived(repo: Repository, rel: str, source: Path) -> str:
     suffix = source.suffix
     if suffix.lower() not in VIDEO_EXT:
         raise ArchiveError(f"{source.name} is not a video file")
-    dest_rel = Path(rel).with_suffix(suffix).as_posix()
+    former, original = replacement_destinations(rel, source)
+    if dest_rel is None:
+        dest_rel = former
+    elif dest_rel not in (former, original):
+        raise ArchiveError(f"{dest_rel} is not a replacement name for {rel}")
     if _unsafe(dest_rel):
         raise ArchiveError(f"{dest_rel}: path leaves the folder")
     dest = repo.path / dest_rel
@@ -789,9 +813,10 @@ def replace_archived(repo: Repository, rel: str, source: Path) -> str:
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         shutil.copy2(source, dest)
-        found = accept_replacements(repo)
-        if dest_rel not in found:
-            raise ArchiveError(f"could not attach {dest_rel} to the archived entry")
+        moved = repo.folder.entries.pop(rel)
+        attached = entry_map(moved, dest_rel)
+        _clear_archived(attached)
+        repo.folder.entries[dest_rel] = attached
         save_repository(repo)
     except Exception:
         if dest.exists():

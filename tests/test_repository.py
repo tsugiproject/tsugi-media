@@ -19,6 +19,7 @@ from tvutil.repository import (
     archive_item,
     archived_files,
     replace_archived,
+    replacement_destinations,
     unarchive_item,
     check_messages,
     collection_keys,
@@ -421,6 +422,40 @@ class ArchiveTests(unittest.TestCase):
             saved = open_repository(folder)
             self.assertNotIn("week/intro.m4v", saved.folder.entries)
             entry = saved.folder.entries["week/intro.mov"]
+            self.assertEqual(entry["logical_key"], "week_intro")
+            self.assertEqual(entry["title"], "Intro")
+            self.assertEqual(entry["youtube_id"], "keep-me")
+            self.assertNotIn("archived", entry)
+            self.assertTrue((archive / "week" / "intro-2026-12-19.m4v").is_file())
+
+    def test_replacement_destinations_keep_the_new_suffix(self) -> None:
+        former, original = replacement_destinations("week/intro.m4v", Path("/tmp/lecture.mov"))
+        self.assertEqual(former, "week/intro.mov")
+        self.assertEqual(original, "week/lecture.mov")
+        same_former, same_original = replacement_destinations("week/intro.m4v", Path("/tmp/intro.mov"))
+        self.assertEqual(same_former, "week/intro.mov")
+        self.assertEqual(same_original, "week/intro.mov")
+
+    def test_replace_archived_can_keep_the_incoming_file_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "course"
+            archive = Path(tmp) / "course-archive"
+            incoming = Path(tmp) / "lecture.mov"
+            folder.mkdir()
+            _write_sample(folder)
+            incoming.write_bytes(b"replacement mov")
+            repo = open_repository(folder)
+            set_media_archive(repo, str(archive))
+            archive_item(repo, "week/intro.m4v", when=date(2026, 12, 19))
+            loaded = open_repository(folder)
+            dest_rel = replace_archived(loaded, "week/intro.m4v", incoming, dest_rel="week/lecture.mov")
+            self.assertEqual(dest_rel, "week/lecture.mov")
+            self.assertTrue(incoming.is_file())
+            self.assertEqual((folder / "week" / "lecture.mov").read_bytes(), b"replacement mov")
+            self.assertFalse((folder / "week" / "intro.mov").exists())
+            saved = open_repository(folder)
+            self.assertNotIn("week/intro.m4v", saved.folder.entries)
+            entry = saved.folder.entries["week/lecture.mov"]
             self.assertEqual(entry["logical_key"], "week_intro")
             self.assertEqual(entry["title"], "Intro")
             self.assertEqual(entry["youtube_id"], "keep-me")

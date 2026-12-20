@@ -52,6 +52,7 @@ from tvutil.repository import (
     refresh_metadata,
     reload_repository,
     replace_archived,
+    replacement_destinations,
     save_repository,
     validate_save,
     video_path,
@@ -566,16 +567,22 @@ class MainWindow(QMainWindow):
         if not chosen:
             return
         source = Path(chosen)
-        dest_name = Path(item.rel).with_suffix(source.suffix).as_posix()
-        if not self._ask(
-            "Replace video",
-            f"Copy {source.name} into this collection as {dest_name}?\n\n"
-            "The media.yaml entry stays: title, logical key, and description are kept. "
-            "The source file is left where it is.",
-        ):
-            return
+        former, original = replacement_destinations(item.rel, source)
+        if former != original:
+            dest_name = self._choose_replace_name(source.name, Path(item.rel).name, former, original)
+            if dest_name is None:
+                return
+        else:
+            dest_name = former
+            if not self._ask(
+                "Replace video",
+                f"Copy {source.name} into this collection as {dest_name}?\n\n"
+                "The media.yaml entry stays: title, logical key, and description are kept. "
+                "The source file is left where it is.",
+            ):
+                return
         try:
-            dest_rel = replace_archived(self.repo, item.rel, source)
+            dest_rel = replace_archived(self.repo, item.rel, source, dest_rel=dest_name)
         except (ArchiveError, ManifestConflict, ManifestInvalid, OSError) as exc:
             QMessageBox.warning(self, "Cannot replace", str(exc))
             return
@@ -1072,6 +1079,35 @@ class MainWindow(QMainWindow):
     def _ask(self, title: str, text: str) -> bool:
         answer = QMessageBox.question(self, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         return answer == QMessageBox.Yes
+
+    def _choose_replace_name(
+        self,
+        source_name: str,
+        old_name: str,
+        former: str,
+        original: str,
+    ) -> str | None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Replace video")
+        box.setText(
+            f"{source_name} does not match the former name {old_name}.\n\n"
+            "Which name should the file have in this collection?"
+        )
+        box.setInformativeText(
+            "The media.yaml entry stays: title, logical key, and description are kept. "
+            "The source file is left where it is."
+        )
+        former_button = box.addButton(f"Use {former}", QMessageBox.AcceptRole)
+        original_button = box.addButton(f"Use {original}", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(former_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is former_button:
+            return former
+        if clicked is original_button:
+            return original
+        return None
 
     def _remember(self, path: Path) -> None:
         recent = self._recent()
