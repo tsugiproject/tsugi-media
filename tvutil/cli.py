@@ -13,13 +13,14 @@ from tvutil.catalog import add_missing, apply_meta, check_folder, open_folder, p
 from tvutil.yamlio import YamlError
 
 
-def main(argv: list[str] | None = None) -> int:
-    if argv is None:
-        argv = sys.argv[1:]
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tv",
-        description="Keep one Tsugi Video folder in order, or play a published catalog.",
-        epilog="tv-media is the media folder management app.\nAfter source media.env, run tv-media.",
+        description=(
+            "tv with no parameters starts the media management tool.\n"
+            "\n"
+            "You can also run batch processes with the tv command as follows:"
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -92,8 +93,31 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     sub.add_parser("help", help="Show this help")
+    return parser
 
-    if not argv or argv[0] in ("-h", "--help", "help"):
+
+def help_text() -> str:
+    """The same text printed by tv help."""
+    return build_parser().format_help()
+
+
+def command_help() -> str:
+    """The command list from tv help, starting at the positional arguments."""
+    text = help_text()
+    marker = "positional arguments:"
+    index = text.find(marker)
+    if index < 0:
+        return text
+    return text[index:]
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        return _start_media_tool()
+    parser = build_parser()
+    if argv[0] in ("-h", "--help", "help"):
         parser.print_help()
         return 0
 
@@ -326,6 +350,25 @@ def _all(folder, *, apply: bool) -> int:
             save(folder)
             print(f"Wrote {folder.yaml_path}")
     return 1 if failures else 0
+
+
+def _start_media_tool() -> int:
+    """Open the desktop window. Re-exec the GUI launcher so PySide6 and tvapp are found."""
+    root = Path(__file__).resolve().parent.parent
+    launcher = root / "bin" / "tv-media"
+    if launcher.is_file():
+        os.execv(str(launcher), [str(launcher)])
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    try:
+        from tvapp.app import main as app_main
+    except ImportError as exc:
+        print("PySide6 is not installed. From this repo:", file=sys.stderr)
+        print("  bin/install-app.sh", file=sys.stderr)
+        print("  .venv/bin/python -m tvapp", file=sys.stderr)
+        print(str(exc), file=sys.stderr)
+        return 1
+    return app_main([])
 
 
 def _write(folder, notes: list[str], *, apply: bool) -> int:

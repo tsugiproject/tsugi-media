@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
+from tvapp.macos import APP_NAME, name_macos_application
 from tvapp.qt_bootstrap import apply_theme
 from tvapp.window import MainWindow
 
@@ -25,9 +26,11 @@ def start_folder(argv: list[str]) -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
+    name_macos_application(APP_NAME)
     app = QApplication(sys.argv)
     apply_theme(app)
-    app.setApplicationName("Tsugi Media")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
     app.setOrganizationName("Tsugi")
     app.setOrganizationDomain("tsugi.org")
     window = MainWindow()

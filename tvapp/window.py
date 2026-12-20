@@ -60,6 +60,7 @@ from tvutil.repository import (
 )
 from tvapp.qt_bootstrap import theme_colors
 from tvapp.editor import DetailsEditor
+from tvapp.manual import ABOUT_TITLE, ManualDialog, about_text
 
 COLUMNS = ("Name", "Key", "Title", "Duration", "Video", "Captions", "In manifest", "Status")
 RECENT_LIMIT = 8
@@ -85,6 +86,7 @@ class MainWindow(QMainWindow):
         self.rows: list[MediaItem] = []
         self._job: _Job | None = None
         self._progress: QProgressDialog | None = None
+        self._help: ManualDialog | None = None
         self._filling = False
         self._expanded: set[str] = set()
         self._expansion_known = False
@@ -167,6 +169,15 @@ class MainWindow(QMainWindow):
         self.act_quit.setShortcut("Ctrl+Q")
         self.act_quit.triggered.connect(self.close)
 
+        self.act_help = QAction("Help", self)
+        self.act_help.setShortcut("F1")
+        self.act_help.setToolTip("Show the media management manual and tv commands")
+        self.act_help.triggered.connect(self.show_help)
+
+        self.act_about = QAction("About Tsugi Media", self)
+        self.act_about.setMenuRole(QAction.MenuRole.AboutRole)
+        self.act_about.triggered.connect(self.show_about)
+
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("File")
         file_menu.addAction(self.act_open)
@@ -200,6 +211,10 @@ class MainWindow(QMainWindow):
         media_menu.addAction(self.act_expand)
         media_menu.addAction(self.act_collapse)
 
+        help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction(self.act_help)
+        help_menu.addAction(self.act_about)
+
     def _build_toolbar(self) -> None:
         bar = QToolBar("Main")
         bar.setMovable(False)
@@ -209,6 +224,7 @@ class MainWindow(QMainWindow):
         bar.addAction(self.act_refresh)
         bar.addAction(self.act_validate)
         bar.addAction(self.act_add)
+        bar.addAction(self.act_help)
         self.addToolBar(bar)
 
     def _build_body(self) -> None:
@@ -279,6 +295,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.splitter, 1)
         self.setCentralWidget(central)
         self.setStatusBar(QStatusBar())
+
+    def show_help(self) -> None:
+        if self._help is None:
+            self._help = ManualDialog(self)
+        self._help.show()
+        self._help.raise_()
+        self._help.activateWindow()
+
+    def show_about(self) -> None:
+        QMessageBox.about(self, ABOUT_TITLE, about_text())
 
     def _restore_geometry(self) -> None:
         geometry = self.settings.value("geometry")

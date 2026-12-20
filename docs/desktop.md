@@ -16,12 +16,14 @@ That creates `.venv` and installs PySide6 from `requirements-app.txt`. Re-run it
 
 ## Launch
 
-From a collection folder, source `media.env` first. That puts `tv-media` on `PATH` and sets `MEDIA_ROOT`, so the window opens that collection:
+From a collection folder, source `media.env` first. That puts `tv` on `PATH` and sets `MEDIA_ROOT`. `tv` with no parameters starts the media management tool and opens that collection:
 
 ```bash
 source ./media.env
-tv-media
+tv
 ```
+
+`tv-media` still opens the same window. On macOS the menu bar names the running app Tsugi Media, including About Tsugi Media.
 
 From this repo:
 
@@ -55,7 +57,9 @@ The details pane changes with the selection. The collection page edits `media.ya
 
 ## Actions
 
-The toolbar has Open, Save, Revert, Refresh, Validate, and Add to Manifest. Video actions such as Archive, Unarchive, Refresh Metadata, Make Captions, and Generate AI Text live on the video page, the Media menu, and the tree context menu.
+The toolbar has Open, Save, Revert, Refresh, Validate, Add to Manifest, and Help. Video actions such as Archive, Unarchive, Refresh Metadata, Make Captions, and Generate AI Text live on the video page, the Media menu, and the tree context menu.
+
+Help opens the manual. It says you can manage `media.yaml` in this window, and that long-running work uses `tv` with a parameter. The command list is the same as `tv help`. Type `tv help` in a terminal, or click Help in the window. About says this is TV, the Tsugi Video Management Tool, used to manage the media folder and `media.yaml` so the folder can then be uploaded to Tsugi Video for encoding and streaming.
 
 - Save writes `media.yaml` only when the catalog changed. The Save action stays disabled until there are unsaved changes. An unmodified save leaves the file alone.
 - Revert reloads `media.yaml` from disk. It appears only when there are unsaved changes.
