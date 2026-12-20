@@ -18,7 +18,6 @@ SX64-2026-Fall-Media/
   captions/12-HTTP/12-HTTP-A.vtt
   whisper/dj4e-whisper-vocabulary.txt
   whisper/dj4e-whisper-replacements.txt
-SX64-2026-Fall-Media-archive/
 ```
 
 Videos can sit in the collection or in subfolders. The extensions `tv` reads are `.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, `.avi`, `.mpg`, and `.mpeg`. Names that start with `.` are skipped.
@@ -29,7 +28,15 @@ Videos can sit in the collection or in subfolders. The extensions `tv` reads are
 
 `captions/` and `whisper/` are never scanned for videos. A folder named `archive` at the top of the collection is also ignored, but retired videos now live outside the collection.
 
-The archive folder sits beside the collection and is named by `MEDIA_ARCHIVE` in `media.env`. For `py4e-media` that folder is `py4e-media-archive`. Archive moves the live video and its captions there, adds `YYYY-MM-DD` to the file names, and leaves the `media.yaml` entry marked `archived`. Unarchive puts those dated files back under the live names. A new video dropped into the emptied slot is picked up by Refresh, including a replacement whose extension changed. The existing `media.yaml` entry stays.
+The archive folder is named by `MEDIA_ARCHIVE` in `media.env`. Several collections can share one parent folder, with a subdirectory for each collection. For `py4e-media` that folder is `media-archive/py4e`, next to the collection folders:
+
+```
+py4e-media/
+media-archive/
+  py4e/
+```
+
+Archive moves the live video and its captions there, adds `YYYY-MM-DD` to the file names, and leaves the `media.yaml` entry marked `archived`. Unarchive puts those dated files back under the live names. A new video dropped into the emptied slot is picked up by Refresh, including a replacement whose extension changed. The existing `media.yaml` entry stays.
 
 Leave `collection` out of `media.yaml`. Tsugi Video uses the collection you selected on the Upload page.
 
@@ -54,7 +61,7 @@ Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` st
 
 `LLAMA_MODEL` in the same file points `tv describe` at a GGUF. When it is unset, a single `.gguf` in `~/models` is used.
 
-`MEDIA_ARCHIVE` is the folder that receives a video the desktop app archives. A relative path is resolved from the collection folder.
+`MEDIA_ARCHIVE` is the folder that receives a video the desktop app archives. A relative path is resolved from the collection folder. For `py4e-media`, that relative path is `../media-archive/py4e`.
 
 ## A new collection
 
@@ -65,10 +72,10 @@ mkdir -p /path/to/pyfree-media
 cd /path/to/pyfree-media
 ```
 
-If the desktop app will archive retired videos, also make the archive folder beside the collection:
+If the desktop app will archive retired videos, also make that collection's archive folder. Several collections can share one `media-archive` folder, with a subdirectory for each collection:
 
 ```bash
-mkdir -p /path/to/pyfree-media-archive
+mkdir -p /path/to/media-archive/pyfree
 ```
 
 Write `media.env` in the collection folder. Change `MEDIA_ROOT` to this folder. Set `TSUGI_MEDIA` to the tsugi-media checkout. Leave `MEDIA_ARCHIVE` commented out until you want Archive in `tv-media`.
@@ -80,7 +87,7 @@ Write `media.env` in the collection folder. Change `MEDIA_ROOT` to this folder. 
 export MEDIA_ROOT="/path/to/pyfree-media"
 export TSUGI_MEDIA="$HOME/htdocs/tsugi-media"
 export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"
-# export MEDIA_ARCHIVE="/path/to/pyfree-media-archive"
+# export MEDIA_ARCHIVE="/path/to/media-archive/pyfree"
 
 PWD_NOW="$(pwd -P)"
 
