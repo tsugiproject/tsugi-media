@@ -97,7 +97,7 @@ Vocabulary is one term per line. Replacement rules are `incorrect => correct`. T
 whisper-one lecture.mp4
 ```
 
-That writes `lecture.txt`, `lecture.srt`, and `lecture.vtt` beside the input. It does not read or write `media.yaml`, and it does not put files in `captions/`. Vocabulary and replacements are taken from a nearby collection when `media.yaml` is above the file. Otherwise it walks up from the file, then `$MEDIA_ROOT`, the current directory, and `~/whisper-vocabulary*` / `~/whisper-replacements*`. `COURSE_HINT` overrides `course_hint` when it is set.
+That writes `lecture.txt`, `lecture.srt`, and `lecture.vtt` beside the input, and prints each transcript segment as Whisper decodes it. It does not read or write `media.yaml`, and it does not put files in `captions/`. Vocabulary and replacements are taken from a nearby collection when `media.yaml` is above the file. Otherwise it walks up from the file, then `$MEDIA_ROOT`, the current directory, and `~/whisper-vocabulary*` / `~/whisper-replacements*`. `COURSE_HINT` overrides `course_hint` when it is set.
 
 ## Titles and descriptions
 

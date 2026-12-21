@@ -20,6 +20,7 @@ class WhisperOneTests(unittest.TestCase):
         result = subprocess.run([str(WHISPER_ONE), "--help"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Writes .txt, .srt, and .vtt next to the input.", result.stdout)
+        self.assertIn("Prints the transcript as Whisper decodes it.", result.stdout)
 
     def test_missing_file(self) -> None:
         result = subprocess.run(

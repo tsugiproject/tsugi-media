@@ -259,8 +259,13 @@ def transcribe_to(
     model: Path,
     prompt: str,
     rules: list[tuple[str, str]],
+    *,
+    live: bool = False,
 ) -> None:
-    """Extract audio, run Whisper, and write dest_stem.vtt/.srt/.txt."""
+    """Extract audio, run Whisper, and write dest_stem.vtt/.srt/.txt.
+
+    When live is true, whisper-cli prints each segment as it is decoded.
+    """
     dest_vtt = dest_stem.with_suffix(".vtt")
     dest_vtt.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tv-whisper-") as tmp:
@@ -277,11 +282,16 @@ def transcribe_to(
         cmd = [whisper, "-m", str(model), "-f", str(wav), "-of", str(base), "-otxt", "-ovtt", "-osrt"]
         if prompt:
             cmd.extend(["--prompt", prompt])
-        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
-        if result.returncode != 0:
-            err = result.stderr.decode("utf-8", "replace").strip().splitlines()
-            tail = "\n".join(err[-8:])
-            raise SystemExit(tail or "whisper-cli failed")
+        if live:
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL)
+            if result.returncode != 0:
+                raise SystemExit("whisper-cli failed")
+        else:
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
+            if result.returncode != 0:
+                err = result.stderr.decode("utf-8", "replace").strip().splitlines()
+                tail = "\n".join(err[-8:])
+                raise SystemExit(tail or "whisper-cli failed")
         produced = base.with_suffix(".vtt")
         if not produced.is_file():
             raise SystemExit("whisper-cli wrote no WebVTT")

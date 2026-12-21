@@ -33,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(f"Usage: {prog} <media-file>")
         print("Writes .txt, .srt, and .vtt next to the input.")
+        print("Prints the transcript as Whisper decodes it.")
         print("Uses *whisper-vocabulary* for the prompt and *whisper-replacements* after.")
         return 0 if argv and argv[0] in ("-h", "--help") else 1
     if len(argv) != 1:
@@ -81,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
         print("NOTE: whisper-cli does not support --prompt; vocabulary will not be used")
 
     dest_stem = source.parent / source.stem
+    print()
+    sys.stdout.flush()
     transcribe_to(
         source,
         dest_stem,
@@ -88,7 +91,9 @@ def main(argv: list[str] | None = None) -> int:
         model,
         prompt if use_prompt else "",
         rules,
+        live=True,
     )
+    print()
     print("Done:")
     for suffix in (".txt", ".srt", ".vtt"):
         print(f"  {dest_stem.with_suffix(suffix)}")
