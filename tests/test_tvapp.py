@@ -232,13 +232,52 @@ class ReplaceNameTests(unittest.TestCase):
                 window, "_choose_replace_name", return_value="week/lecture.mov"
             ) as choose:
                 window.replace_selected()
-            choose.assert_called_once_with("lecture.mov", "intro.m4v", "week/intro.mov", "week/lecture.mov")
+            choose.assert_called_once_with(
+                "lecture.mov", "intro.m4v", "week/intro.mov", "week/lecture.mov", adding=False
+            )
             self.assertEqual((folder / "week" / "lecture.mov").read_bytes(), b"replacement mov")
             saved = open_repository(folder)
             self.assertIn("week/lecture.mov", saved.folder.entries)
             self.assertEqual(saved.folder.entries["week/lecture.mov"]["title"], "Intro")
             self.assertEqual(saved.folder.entries["week/lecture.mov"]["size"], len(b"replacement mov"))
             self.assertEqual(saved.folder.entries["week/lecture.mov"]["added_at"], date.today().isoformat())
+            window.close()
+
+    def test_missing_file_shows_add_video_and_keeps_the_entry(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            incoming = Path(tmp) / "lecture.mov"
+            _write_sample(folder)
+            incoming.write_bytes(b"found the file")
+            window = MainWindow()
+            window.show()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("missing.m4v")
+            app.processEvents()
+            self.assertEqual(window.editor._replace_button.text(), "Add Video…")
+            self.assertFalse(window.editor._replace_button.isHidden())
+            self.assertEqual(window.act_replace.text(), "Add Video…")
+            self.assertTrue(window.act_replace.isEnabled())
+            with patch("tvapp.window.QFileDialog.getOpenFileName", return_value=(str(incoming), "")), patch.object(
+                window, "_choose_replace_name", return_value="missing.mov"
+            ) as choose:
+                window.editor._replace_button.click()
+            choose.assert_called_once_with("lecture.mov", "missing.m4v", "missing.mov", "lecture.mov", adding=True)
+            self.assertEqual((folder / "missing.mov").read_bytes(), b"found the file")
+            saved = open_repository(folder)
+            self.assertEqual(saved.folder.entries["missing.mov"]["title"], "Gone")
+            self.assertEqual(saved.folder.entries["missing.mov"]["logical_key"], "missing")
+            self.assertEqual(saved.folder.entries["missing.mov"]["size"], len(b"found the file"))
             window.close()
 
 

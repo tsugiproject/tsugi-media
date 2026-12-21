@@ -856,12 +856,13 @@ def replace_archived(
     *,
     dest_rel: str | None = None,
 ) -> str:
-    """Copy a replacement video into an archived slot and keep the entry.
+    """Copy a video into an empty slot and keep the media.yaml entry.
 
-    By default the live name keeps the archived stem and takes the
-    replacement's extension. Pass dest_rel to keep the incoming file's
-    own name instead. The source file is left where it is. Titles, keys,
-    and descriptions stay. Size, sha256, duration, added_at, and
+    The slot may be archived, or it may be an entry whose file is missing.
+    By default the live name keeps the existing stem and takes the new
+    file's suffix. Pass dest_rel to keep the incoming file's own name
+    instead. The source file is left where it is. Titles, keys, and
+    descriptions stay. Size, sha256, duration, added_at, and
     container_creation are refreshed from the new file. Returns the live
     relative path of the new file.
     """
@@ -869,9 +870,7 @@ def replace_archived(
         raise ArchiveError(f"{rel}: path leaves the folder")
     if rel not in repo.folder.entries:
         raise ArchiveError(f"{rel} is not in media.yaml")
-    entry = entry_map(repo.folder.entries[rel], rel)
-    if not entry_archived(entry):
-        raise ArchiveError(f"{rel} is not marked archived")
+    entry_map(repo.folder.entries[rel], rel)
     if (repo.path / rel).exists():
         raise ArchiveError(f"{rel} is already in the folder")
     source = source.expanduser()

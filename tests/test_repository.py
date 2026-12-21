@@ -512,6 +512,24 @@ class ArchiveTests(unittest.TestCase):
             self.assertNotIn("size mismatch", rows["week/intro.mov"].status)
             self.assertTrue((archive / "week" / "intro-2026-12-19.m4v").is_file())
 
+    def test_replace_fills_a_missing_file_and_keeps_the_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            incoming = Path(tmp) / "lecture.mov"
+            _write_sample(folder)
+            incoming.write_bytes(b"found the file")
+            repo = open_repository(folder)
+            dest_rel = replace_archived(repo, "missing.m4v", incoming, dest_rel="missing.mov")
+            self.assertEqual(dest_rel, "missing.mov")
+            self.assertEqual((folder / "missing.mov").read_bytes(), b"found the file")
+            saved = open_repository(folder)
+            self.assertNotIn("missing.m4v", saved.folder.entries)
+            entry = saved.folder.entries["missing.mov"]
+            self.assertEqual(entry["logical_key"], "missing")
+            self.assertEqual(entry["title"], "Gone")
+            self.assertEqual(entry["size"], len(b"found the file"))
+            self.assertEqual(entry["added_at"], date.today().isoformat())
+
     def test_replacement_destinations_keep_the_new_suffix(self) -> None:
         former, original = replacement_destinations("week/intro.m4v", Path("/tmp/lecture.mov"))
         self.assertEqual(former, "week/intro.mov")

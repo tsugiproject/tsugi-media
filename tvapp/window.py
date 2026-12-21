@@ -604,13 +604,15 @@ class MainWindow(QMainWindow):
         if item is None:
             self.statusBar().showMessage("Select an archived video to replace")
             return
-        if item.video_status != "archived":
-            QMessageBox.information(self, "Replace", f"{item.rel} is not an archived slot.")
+        adding = item.in_manifest and not item.video_exists and item.video_status != "archived"
+        if item.video_status != "archived" and not adding:
+            QMessageBox.information(self, "Replace", f"{item.rel} already has a video file.")
             return
+        verb = "Add" if adding else "Replace"
         self.editor.apply_pending()
         chosen, _filter = QFileDialog.getOpenFileName(
             self,
-            "Replace video",
+            f"{verb} video",
             str(Path.home()),
             "Video files (*.mp4 *.m4v *.mov *.webm *.mkv *.avi *.mpg *.mpeg);;All files (*)",
         )
@@ -619,13 +621,15 @@ class MainWindow(QMainWindow):
         source = Path(chosen)
         former, original = replacement_destinations(item.rel, source)
         if former != original:
-            dest_name = self._choose_replace_name(source.name, Path(item.rel).name, former, original)
+            dest_name = self._choose_replace_name(
+                source.name, Path(item.rel).name, former, original, adding=adding
+            )
             if dest_name is None:
                 return
         else:
             dest_name = former
             if not self._ask(
-                "Replace video",
+                f"{verb} video",
                 f"Copy {source.name} into this collection as {dest_name}?\n\n"
                 "The media.yaml entry stays: title, logical key, and description are kept. "
                 "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
@@ -639,8 +643,9 @@ class MainWindow(QMainWindow):
             return
         self.reload_table(select=[dest_rel], reveal=False)
         self._update_chrome()
+        done = "Added" if adding else "Replaced"
         self.statusBar().showMessage(
-            f"Replaced {item.rel} with {dest_rel}. Metadata refreshed. Saved media.yaml."
+            f"{done} {item.rel} as {dest_rel}. Metadata refreshed. Saved media.yaml."
         )
 
     def refresh_selected_metadata(self) -> None:
@@ -1166,9 +1171,11 @@ class MainWindow(QMainWindow):
         old_name: str,
         former: str,
         original: str,
+        *,
+        adding: bool = False,
     ) -> str | None:
         box = QMessageBox(self)
-        box.setWindowTitle("Replace video")
+        box.setWindowTitle("Add video" if adding else "Replace video")
         box.setText(
             f"{source_name} does not match the former name {old_name}.\n\n"
             "Which name should the file have in this collection?"
@@ -1339,8 +1346,17 @@ class MainWindow(QMainWindow):
         has_archive = has_repo and archive_root(self.repo) is not None
         self.act_archive.setVisible(has_archive)
         self.act_archive.setEnabled(has_archive and item is not None and item.video_exists)
+        adding = (
+            item is not None
+            and item.in_manifest
+            and not item.video_exists
+            and item.video_status != "archived"
+        )
         self.act_unarchive.setEnabled(has_repo and item is not None and item.video_status == "archived")
-        self.act_replace.setEnabled(has_repo and item is not None and item.video_status == "archived")
+        self.act_replace.setText("Add Video…" if adding else "Replace Video…")
+        self.act_replace.setEnabled(
+            has_repo and item is not None and (item.video_status == "archived" or adding)
+        )
         live = has_repo and item is not None and item.video_exists and item.in_manifest and self._job is None
         self.act_metadata.setEnabled(live)
         self.act_make_captions.setEnabled(live)

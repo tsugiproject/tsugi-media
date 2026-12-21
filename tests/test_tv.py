@@ -22,6 +22,7 @@ from tvutil.catalog import (
 )
 from tvutil.describe import (
     AI_CAPTION_SHA,
+    ai_title_prefix,
     assign_draft,
     assign_tags,
     caption_hash_stale,
@@ -419,6 +420,9 @@ Menus and crispy forms come next.
         self.assertEqual(entry["title"], "old")
         self.assertEqual(entry["description"], "Kept.\n")
         self.assertEqual(entry["title_ai"], "Owned rows (7:54)")
+        prefixed = {"title": "old", "description": "Kept.\n", "duration": 474}
+        assign_draft(prefixed, "Owned rows (12:00)", "First paragraph.", prefix="DJ 04 01")
+        self.assertEqual(prefixed["title_ai"], "DJ 04 01 Owned rows (7:54)")
         self.assertEqual(entry["tags"], "djf26, si357")
         self.assertIn("Second paragraph.", entry["description_ai"])
         self.assertEqual(assign_tags(entry, "python, C, <html>, python, loops"), "tags_ai")
@@ -432,6 +436,61 @@ Menus and crispy forms come next.
         self.assertEqual(saved["tags"], "djf26, si357")
         self.assertEqual(saved["tags_ai"], "python, html, loops")
         self.assertIn("Second paragraph.", saved["description_ai"])
+
+    def test_ai_title_prefix_numbers_folders_and_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "dj-course"
+            root.mkdir()
+            entries = []
+            for folder_name in ("aa", "bb", "cc", "dd"):
+                for index, stem in enumerate(("one", "two"), start=1):
+                    if folder_name != "dd" and index == 2:
+                        continue
+                    entries.append(f"  {folder_name}/{stem}.m4v:\n    title: Clip\n")
+            (root / "media.yaml").write_text("entries:\n" + "".join(entries), encoding="utf-8")
+            opened = open_folder(root)
+            self.assertEqual(ai_title_prefix(opened, "aa/one.m4v"), "DJ 01 01")
+            self.assertEqual(ai_title_prefix(opened, "dd/one.m4v"), "DJ 04 01")
+            self.assertEqual(ai_title_prefix(opened, "dd/two.m4v"), "DJ 04 02")
+            opened.doc["title_prefix"] = "course"
+            opened.doc["title_ordinal_start"] = 0
+            self.assertEqual(ai_title_prefix(opened, "aa/one.m4v"), "CO 01 01")
+            numbered = Path(tmp) / "py-course"
+            numbered.mkdir()
+            (numbered / "media.yaml").write_text(
+                "entries:\n"
+                "  00-Install/00-Install-A.m4v:\n    title: Clip\n"
+                "  00-Install/00-Install-B.m4v:\n    title: Clip\n"
+                "  04-Django/12-forms.m4v:\n    title: Clip\n"
+                "  04-Django/012-forms.m4v:\n    title: Clip\n"
+                "  012-Advanced/012-intro.m4v:\n    title: Clip\n"
+                "  012-Advanced/clip.m4v:\n    title: Clip\n"
+                "  extras/clip.m4v:\n    title: Clip\n",
+                encoding="utf-8",
+            )
+            numbered_folder = open_folder(numbered)
+            self.assertEqual(ai_title_prefix(numbered_folder, "00-Install/00-Install-A.m4v"), "PY 00 01")
+            self.assertEqual(ai_title_prefix(numbered_folder, "00-Install/00-Install-B.m4v"), "PY 00 02")
+            self.assertEqual(ai_title_prefix(numbered_folder, "04-Django/12-forms.m4v"), "PY 04 12")
+            self.assertEqual(ai_title_prefix(numbered_folder, "04-Django/012-forms.m4v"), "PY 04 012")
+            self.assertEqual(ai_title_prefix(numbered_folder, "012-Advanced/012-intro.m4v"), "PY 012 01")
+            self.assertEqual(ai_title_prefix(numbered_folder, "012-Advanced/clip.m4v"), "PY 012 02")
+            self.assertEqual(ai_title_prefix(numbered_folder, "extras/clip.m4v"), "PY 04 01")
+            flat = Path(tmp) / "sx-course"
+            flat.mkdir()
+            (flat / "media.yaml").write_text(
+                "entries:\n"
+                "  012-final.m4v:\n    title: Clip\n"
+                "  12-week.m4v:\n    title: Clip\n"
+                "  2026-date.m4v:\n    title: Clip\n"
+                "  one.m4v:\n    title: Clip\n",
+                encoding="utf-8",
+            )
+            flat_folder = open_folder(flat)
+            self.assertEqual(ai_title_prefix(flat_folder, "012-final.m4v"), "SX 012")
+            self.assertEqual(ai_title_prefix(flat_folder, "12-week.m4v"), "SX 12")
+            self.assertEqual(ai_title_prefix(flat_folder, "2026-date.m4v"), "SX 03")
+            self.assertEqual(ai_title_prefix(flat_folder, "one.m4v"), "SX 04")
 
     def test_describe_plan_needs_a_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

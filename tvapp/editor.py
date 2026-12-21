@@ -378,11 +378,13 @@ class DetailsEditor(QWidget):
         video_exists = (self._repo.path / rel).is_file()
         values = entry_values(self._repo, rel) if rel in self._repo.folder.entries else {}
         archived = (not video_exists) and bool(values.get("archived"))
+        in_manifest = rel in self._repo.folder.entries
+        missing_slot = (not video_exists) and in_manifest and not archived
         has_archive = archive_root(self._repo) is not None
         self._archive_button.setVisible(video_exists and has_archive)
         self._unarchive_button.setVisible(archived)
-        self._replace_button.setVisible(archived)
-        in_manifest = rel in self._repo.folder.entries
+        self._replace_button.setText("Add Video…" if missing_slot else "Replace Video…")
+        self._replace_button.setVisible(archived or missing_slot)
         self._metadata_button.setVisible(video_exists and in_manifest)
         self._captions_button.setVisible(video_exists and in_manifest)
         self._ai_button.setVisible(video_exists and in_manifest)

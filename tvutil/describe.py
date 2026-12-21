@@ -34,6 +34,7 @@ _OVERFLOW = re.compile(
 )
 
 _CLOCK = re.compile(r"\s*\((?:\d+:)+\d+\)\s*$")
+_LEADING_DIGITS = re.compile(r"^(\d{2,3})(?:\D|$)")
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _BRACKETS = re.compile(r"<[^>\n]*>")
 
@@ -135,7 +136,7 @@ def describe(
             failures += 1
             continue
         entry = entry_map(folder.entries[rel], rel)
-        placed = assign_draft(entry, title, description)
+        placed = assign_draft(entry, title, description, prefix=ai_title_prefix(folder, rel))
         tag_field = assign_tags(entry, tags, text_of(folder.doc.get("extra_tags")))
         entry[AI_CAPTION_SHA] = file_sha256(transcript_path)
         folder.entries[rel] = entry
@@ -188,9 +189,86 @@ def draft_broken(text: str) -> bool:
     return any(marker in lowered for marker in markers)
 
 
-def assign_draft(entry: dict, title: str, description: str) -> str:
+def ai_title_prefix(folder: Folder, rel: str) -> str:
+    """Prefix for a drafted title, such as ``DJ 04 01`` or ``DJ 12``.
+
+    The letters are the first two letters of the collection folder name,
+    unless ``title_prefix`` is set. A folder or file whose name starts
+    with two or three digits keeps those digits. A file that only repeats
+    its folder's digits uses its 1-based place in the folder. Anything
+    without that prefix uses its 1-based place. A collection with no
+    subfolders uses one number: the file's two- or three-digit prefix, or
+    its place in the collection.
+    """
+    code = collection_code(folder)
+    numbers = title_numbers(folder, rel)
+    return f"{code} {numbers}" if code else numbers
+
+
+def collection_code(folder: Folder) -> str:
+    stored = "".join(ch for ch in text_of(folder.doc.get("title_prefix")) if ch.isalpha())
+    letters = stored or "".join(ch for ch in folder.path.name if ch.isalpha())
+    return letters[:2].upper()
+
+
+def title_numbers(folder: Folder, rel: str) -> str:
+    rels = _catalog_rels(folder)
+    if rel not in rels:
+        rels.append(rel)
+        rels.sort(key=str.casefold)
+    parents = sorted({_entry_folder(item) for item in rels}, key=str.casefold)
+    if parents == [""]:
+        return _root_number(rels, rel)
+    parent = _entry_folder(rel)
+    return f"{_folder_number(parents, parent)} {_file_number(rels, rel)}"
+
+
+def _catalog_rels(folder: Folder) -> list[str]:
+    return sorted(
+        (item for item in folder.entries if isinstance(folder.entries.get(item), dict)),
+        key=str.casefold,
+    )
+
+
+def _folder_number(parents: list[str], parent: str) -> str:
+    prefix = _leading_digits(Path(parent).name) if parent else None
+    if prefix:
+        return prefix
+    return f"{1 + parents.index(parent):02d}"
+
+
+def _file_number(rels: list[str], rel: str) -> str:
+    folder_prefix = _leading_digits(Path(_entry_folder(rel)).name)
+    prefix = _leading_digits(Path(rel).stem)
+    if prefix and prefix != folder_prefix:
+        return prefix
+    parent = _entry_folder(rel)
+    siblings = [item for item in rels if _entry_folder(item) == parent]
+    return f"{1 + siblings.index(rel):02d}"
+
+
+def _root_number(rels: list[str], rel: str) -> str:
+    prefix = _leading_digits(Path(rel).stem)
+    if prefix:
+        return prefix
+    return f"{1 + rels.index(rel):02d}"
+
+
+def _leading_digits(name: str) -> str | None:
+    match = _LEADING_DIGITS.match(name)
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def _entry_folder(rel: str) -> str:
+    parent = Path(rel).parent.as_posix()
+    return "" if parent == "." else parent
+
+
+def assign_draft(entry: dict, title: str, description: str, *, prefix: str = "") -> str:
     """Store the draft. Returns ``title`` or ``title_ai``, the field that received it."""
-    clocked = with_clock(bare_title(title), entry)
+    clocked = with_clock(with_prefix(bare_title(title), prefix), entry)
     body = description.strip() + "\n"
     if catalog_blank(entry):
         entry["title"] = clocked
@@ -237,6 +315,13 @@ def clean_tags(raw: str) -> str:
 def merge_tags(tags: str, extra: str) -> str:
     """Append course extra_tags, skipping duplicates."""
     return clean_tags(", ".join(part for part in (tags, extra) if part))
+
+
+def with_prefix(title: str, prefix: str) -> str:
+    prefix = prefix.strip()
+    if not prefix or title == prefix or title.startswith(prefix + " "):
+        return title
+    return f"{prefix} {title}"
 
 
 def with_clock(title: str, entry: dict) -> str:
