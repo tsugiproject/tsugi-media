@@ -40,6 +40,8 @@ from tvutil.yamlio import dumps, loads
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = Path("/Users/csev/Desktop/teach/sx64-dj/SX64-2026-Fall-Media/media.yaml")
 TV = ROOT / "bin" / "tv"
+MINI_VTT = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n"
+MINI_SRT = "1\n00:00:00,000 --> 00:00:01,000\nHello\n"
 
 
 class YamlTests(unittest.TestCase):
@@ -123,6 +125,7 @@ class FolderTests(unittest.TestCase):
             save(opened)
             checked = open_folder(folder)
             self.assertEqual(problems(check_folder(checked, hashes=True)), [])
+            self.assertFalse(any(item.kind == "media" for item in check_folder(checked, hashes=False)))
             entry = checked.entries["week/intro.m4v"]
             self.assertEqual(entry["logical_key"], "week_intro")
             self.assertEqual(entry["size"], clip.stat().st_size)
@@ -176,7 +179,7 @@ class FolderTests(unittest.TestCase):
             clip.write_bytes(b"not a video")
             captions = folder / "captions"
             captions.mkdir()
-            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            (captions / "clip.vtt").write_text(MINI_VTT, encoding="utf-8")
             (folder / "media.yaml").write_text(
                 "entries:\n"
                 "  clip.m4v:\n"
@@ -189,7 +192,7 @@ class FolderTests(unittest.TestCase):
             )
             opened = open_folder(folder)
             self.assertEqual(caption_plan(opened, only=[], force=False), [("clip.m4v", "have captions/clip.vtt")])
-            findings = check_folder(opened, hashes=False)
+            findings = [item for item in check_folder(opened, hashes=False) if item.kind != "media"]
             self.assertEqual(problems(findings), [])
             self.assertEqual(findings, [])
 
@@ -197,7 +200,7 @@ class FolderTests(unittest.TestCase):
             opened.entries["clip.m4v"]["size"] = clip.stat().st_size
             stale = caption_plan(opened, only=[], force=False)
             self.assertEqual(stale, [("clip.m4v", "transcribe -> captions/clip.vtt  size 11 -> 12")])
-            noted = check_folder(opened, hashes=False)
+            noted = [item for item in check_folder(opened, hashes=False) if item.kind != "media"]
             self.assertEqual(problems(noted), [])
             self.assertEqual(len(noted), 1)
             self.assertEqual(noted[0].kind, "captions")
@@ -376,7 +379,7 @@ Menus and crispy forms come next.
             (folder / "clip.m4v").write_bytes(b"not a video")
             captions = folder / "captions"
             captions.mkdir()
-            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            (captions / "clip.vtt").write_text(MINI_VTT, encoding="utf-8")
             transcript = captions / "clip.txt"
             transcript.write_text("hello\n", encoding="utf-8")
             (folder / "media.yaml").write_text(
@@ -395,7 +398,7 @@ Menus and crispy forms come next.
             opened = open_folder(folder)
             self.assertEqual(describe_plan(opened, only=[], force=False), [("clip.m4v", "adopt hash")])
             self.assertFalse(caption_hash_stale(opened, "clip.m4v", opened.entries["clip.m4v"]))
-            findings = check_folder(opened, hashes=False)
+            findings = [item for item in check_folder(opened, hashes=False) if item.kind != "media"]
             self.assertEqual(problems(findings), [])
             self.assertEqual(findings, [])
 
@@ -413,7 +416,7 @@ Menus and crispy forms come next.
                 describe_plan(opened, only=[], force=False),
                 [("clip.m4v", "draft from captions/clip.txt  caption hash changed")],
             )
-            noted = check_folder(opened, hashes=False)
+            noted = [item for item in check_folder(opened, hashes=False) if item.kind != "media"]
             self.assertEqual(problems(noted), [])
             self.assertEqual(len(noted), 1)
             self.assertEqual(noted[0].kind, "describe")
@@ -423,6 +426,77 @@ Menus and crispy forms come next.
 
 
 class CliTests(unittest.TestCase):
+    def test_check_rejects_a_jpeg_named_mov(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fake = folder / "lecture.mov"
+            fake.write_bytes(b"\xff\xd8\xff\xe0" + b"JFIF fake jpeg")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  lecture.mov:\n"
+                "    logical_key: lecture\n"
+                "    title: Lecture\n"
+                f"    size: {fake.stat().st_size}\n",
+                encoding="utf-8",
+            )
+            opened = open_folder(folder)
+            findings = check_folder(opened, hashes=False)
+            media = [item for item in findings if item.kind == "media"]
+            self.assertEqual(len(media), 1)
+            self.assertEqual(media[0].rel, "lecture.mov")
+            self.assertIn("JPEG", media[0].detail)
+            self.assertTrue(problems(findings))
+            result = subprocess.run([str(TV), "check", str(folder)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("lecture.mov", result.stdout)
+        self.assertIn("JPEG", result.stdout)
+        self.assertIn("Replace a file that is not a video.", result.stdout)
+
+    def test_check_rejects_bytes_that_are_not_video(self) -> None:
+        ffprobe = subprocess.run(["ffprobe", "-version"], capture_output=True)
+        if ffprobe.returncode != 0:
+            self.skipTest("ffprobe is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "clip.m4v"
+            clip.write_bytes(b"not a video")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    logical_key: clip\n"
+                "    title: Clip\n"
+                f"    size: {clip.stat().st_size}\n",
+                encoding="utf-8",
+            )
+            findings = check_folder(open_folder(folder), hashes=False)
+            media = [item for item in findings if item.kind == "media" and item.rel == "clip.m4v"]
+            self.assertEqual(len(media), 1)
+            self.assertIn("not a video", media[0].detail)
+
+    def test_check_reads_caption_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "good.vtt").write_text(MINI_VTT, encoding="utf-8")
+            (captions / "good.srt").write_text(MINI_SRT, encoding="utf-8")
+            (captions / "swapped.vtt").write_text(MINI_SRT, encoding="utf-8")
+            (captions / "swapped.srt").write_text(MINI_VTT, encoding="utf-8")
+            (captions / "empty.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            findings = check_folder(open_folder(folder), hashes=False)
+            bad = {item.rel: item.detail for item in findings if item.kind == "caption"}
+            self.assertNotIn("captions/good.vtt", bad)
+            self.assertNotIn("captions/good.srt", bad)
+            self.assertIn("SRT", bad["captions/swapped.vtt"])
+            self.assertIn("WebVTT", bad["captions/swapped.srt"])
+            self.assertIn("cue timing", bad["captions/empty.vtt"])
+            result = subprocess.run([str(TV), "check", str(folder)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("captions/swapped.vtt", result.stdout)
+        self.assertIn("1 of 3 vtt files format checked", result.stdout)
+        self.assertIn("1 of 2 srt files format checked", result.stdout)
+        self.assertIn("Fix the caption file.", result.stdout)
+
     def test_check_tells_you_to_init_a_new_video(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -554,6 +628,9 @@ class CliTests(unittest.TestCase):
         result = subprocess.run([str(TV), "check", str(SAMPLE.parent)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("4 entries", result.stdout)
+        self.assertIn("4 files validated as video", result.stdout)
+        self.assertIn("4 vtt files format checked", result.stdout)
+        self.assertIn("4 srt files format checked", result.stdout)
         self.assertIn("In step.", result.stdout)
 
 

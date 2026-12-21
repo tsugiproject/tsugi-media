@@ -4,13 +4,25 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
 from tvutil.captions import plan, transcribe
 from tvutil.describe import describe, plan as describe_plan
-from tvutil.catalog import add_missing, apply_meta, check_folder, open_folder, problems, save, videos_in
+from tvutil.catalog import (
+    add_missing,
+    apply_meta,
+    check_folder,
+    check_summary_lines,
+    open_folder,
+    problems,
+    save,
+    videos_in,
+)
 from tvutil.yamlio import YamlError
+
+ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -25,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    check = sub.add_parser("check", help="Compare the folder with media.yaml")
+    check = sub.add_parser("check", help="Look for catalog and media problems before upload")
     _folder_arg(check)
     check.add_argument("--hashes", action="store_true", help="Also recompute sha256. Slow on long lectures.")
 
@@ -97,17 +109,44 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def help_text() -> str:
-    """The same text printed by tv help."""
-    return build_parser().format_help()
+    """The same text printed by tv help, without terminal color codes."""
+    return ANSI_COLOR.sub("", help_text_colored())
+
+
+def help_text_colored() -> str:
+    """tv help with the same ANSI colors a terminal would show."""
+    previous = os.environ.get("PYTHON_COLORS")
+    os.environ["PYTHON_COLORS"] = "1"
+    try:
+        return build_parser().format_help()
+    finally:
+        if previous is None:
+            os.environ.pop("PYTHON_COLORS", None)
+        else:
+            os.environ["PYTHON_COLORS"] = previous
 
 
 def command_help() -> str:
     """The command list from tv help, starting at the positional arguments."""
-    text = help_text()
+    return _from_commands(help_text())
+
+
+def command_help_colored() -> str:
+    """The colored command list from tv help, starting at the positional arguments."""
+    return _from_commands(help_text_colored())
+
+
+def _from_commands(text: str) -> str:
+    plain = ANSI_COLOR.sub("", text)
     marker = "positional arguments:"
-    index = text.find(marker)
+    index = plain.find(marker)
     if index < 0:
         return text
+    # Color codes can sit in front of the heading, so find the marker in the
+    # plain text and then walk the original until that same heading starts.
+    colored_at = text.find(marker)
+    if colored_at >= 0:
+        return text[colored_at:]
     return text[index:]
 
 
@@ -235,12 +274,14 @@ def _check(folder, *, hashes: bool) -> int:
     label = "media.yaml" if folder.exists else "no media.yaml yet"
     print(f"{label}: {named} entries, {disk} videos in the folder")
     findings = check_folder(folder, hashes=hashes)
-    if not findings:
-        print("In step.")
-        return 0
     for item in findings:
         print(f"{item.kind:10} {item.rel}")
         print(f"           {item.detail}")
+    for line in check_summary_lines(folder, findings):
+        print(line)
+    if not findings:
+        print("In step.")
+        return 0
     bad = problems(findings)
     if not bad:
         print("Catalog matches the files. Captions and AI drafts are warnings.")
@@ -273,6 +314,10 @@ def _advice(bad: list) -> list[str]:
         lines.append("Fix the path in media.yaml so it stays inside this folder.")
     if "bad" in kinds:
         lines.append("Fix the entry in media.yaml. It has to be a mapping.")
+    if "media" in kinds:
+        lines.append("Replace a file that is not a video. A JPEG or other still renamed to .mov will fail on Tsugi Video.")
+    if "caption" in kinds:
+        lines.append("Fix the caption file. A .vtt must start with WEBVTT. A .srt must start with a cue number and a comma timestamp.")
     return lines
 
 

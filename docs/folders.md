@@ -57,6 +57,8 @@ tv check
 tv-media
 ```
 
+`tv check` is the pre-upload look at the folder. It compares `media.yaml` with the files, probes each video with `ffprobe`, and reads the first lines of every `.vtt` and `.srt`. A JPEG renamed to `.mov` is a failure. A caption file that does not look like WebVTT or SRT is a failure. The summary counts how many files passed those probes. Check in `tv-media` runs the same checks. Run Check right before upload.
+
 Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`. A new shell needs `source` again. A path on the command line overrides `MEDIA_ROOT`.
 
 `LLAMA_MODEL` in the same file points `tv describe` at a GGUF. When it is unset, a single `.gguf` in `~/models` is used.
@@ -137,7 +139,7 @@ tv describe --apply
 
 Replace the file in place and keep the same path. The entry, the `logical_key`, and the caption path all stay tied to that name. A new filename is a new video: `tv init` adds it, and the old name shows up as missing.
 
-`tv check` then reports two things. The byte size in `media.yaml` no longer matches the file, and that is a failure. When `caption_media_size` is set and no longer matches, the caption is reported too, and that line is a warning. When `ai_caption_sha256` no longer matches `captions/<same-path>.txt`, the AI draft is reported the same way. The catalog can match the files while the caption or the AI draft is still stale.
+`tv check` is the pre-upload look at the folder. After a re-record it reports two catalog things. The byte size in `media.yaml` no longer matches the file, and that is a failure. When `caption_media_size` is set and no longer matches, the caption is reported too, and that line is a warning. When `ai_caption_sha256` no longer matches `captions/<same-path>.txt`, the AI draft is reported the same way. The catalog can match the files while the caption or the AI draft is still stale. It also probes each video with `ffprobe`. A JPEG or other still renamed to `.mov` is a failure. A `.vtt` that does not start with `WEBVTT`, or an `.srt` that does not start with a cue number and a comma timestamp, is a failure too.
 
 Refresh the file's metadata, including the new length. `tv meta --apply` updates `size` and `sha256` when the size changed, and it leaves a duration that is already stored. `--all` re-reads the length. `--only` keeps that to the file you replaced:
 

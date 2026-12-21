@@ -38,6 +38,7 @@ class ManualTests(unittest.TestCase):
     def test_manual_lists_the_same_commands_as_tv_help(self) -> None:
         text = manual_text()
         self.assertIn("You can manage your media.yaml contents here.", text)
+        self.assertIn("right before you upload", text)
         self.assertIn(
             "You can also run long-running processes using the tv command with a parameter as follows:",
             text,
@@ -49,6 +50,27 @@ class ManualTests(unittest.TestCase):
         for name in ("check", "init", "meta", "captions", "describe", "all", "qa", "help"):
             self.assertIn(name, commands)
         self.assertIn("positional arguments:", help_text())
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x1b", commands)
+
+    def test_help_html_keeps_tv_help_colors(self) -> None:
+        from tvapp.manual import manual_html
+
+        page = manual_html()
+        self.assertNotIn("\x1b", page)
+        self.assertIn("positional arguments:", page)
+        self.assertIn("font-weight:700", page)
+        self.assertIn("color:", page)
+        self.assertIn("check", page)
+
+    def test_manual_stays_plain_when_python_colors_help(self) -> None:
+        with patch.dict(os.environ, {"PYTHON_COLORS": "1"}):
+            text = manual_text()
+            commands = command_help()
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("[1;32m", text)
+        self.assertIn("positional arguments:", commands)
+        self.assertIn("check", commands)
 
     def test_help_button_opens_the_manual(self) -> None:
         from PySide6.QtWidgets import QApplication
@@ -64,7 +86,8 @@ class ManualTests(unittest.TestCase):
         window.show_help()
         self.assertIsNotNone(window._help)
         self.assertTrue(window._help.isVisible())
-        self.assertEqual(window._help.text.toPlainText(), manual_text())
+        self.assertEqual(window._help.text.toPlainText().rstrip(), manual_text().rstrip())
+        self.assertIn("color:", window._help.text.toHtml())
         window._help.close()
         window.close()
 
@@ -202,4 +225,40 @@ class ReplaceNameTests(unittest.TestCase):
             saved = open_repository(folder)
             self.assertIn("week/lecture.mov", saved.folder.entries)
             self.assertEqual(saved.folder.entries["week/lecture.mov"]["title"], "Intro")
+            window.close()
+
+
+class ValidateProgressTests(unittest.TestCase):
+    def test_validate_shows_started_then_the_result(self) -> None:
+        import time
+
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            with patch.object(QMessageBox, "information") as info, patch.object(QMessageBox, "warning") as warning:
+                window.validate()
+                self.assertIsNotNone(window._progress)
+                self.assertEqual(window._progress.labelText(), "Checking…")
+                self.assertEqual(window.statusBar().currentMessage(), "Checking…")
+                self.assertEqual(window.act_validate.text(), "Check")
+                deadline = time.time() + 5
+                while window._job is not None and time.time() < deadline:
+                    app.processEvents()
+                    time.sleep(0.01)
+                self.assertIsNone(window._job)
+                self.assertIsNone(window._progress)
+                self.assertTrue(info.called or warning.called)
+                shown = (info.call_args or warning.call_args)[0][2]
+                self.assertIn("validated as video", shown)
             window.close()

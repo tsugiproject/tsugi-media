@@ -42,7 +42,7 @@ from tvutil.repository import (
     archive_item,
     archive_root,
     unarchive_item,
-    check_messages,
+    check_report,
     discovered_files,
     inventory,
     is_dirty,
@@ -92,6 +92,7 @@ class MainWindow(QMainWindow):
         self.rows: list[MediaItem] = []
         self._job: _Job | None = None
         self._progress: QProgressDialog | None = None
+        self._validate_result: tuple[list[str], list[str], list[str]] | None = None
         self._help: ManualDialog | None = None
         self._filling = False
         self._expanded: set[str] = set()
@@ -123,7 +124,7 @@ class MainWindow(QMainWindow):
         self.act_refresh.setShortcut("Ctrl+R")
         self.act_refresh.triggered.connect(self.refresh)
 
-        self.act_validate = QAction("Validate", self)
+        self.act_validate = QAction("Check", self)
         self.act_validate.triggered.connect(self.validate)
 
         self.act_add = QAction("Add to Manifest", self)
@@ -331,7 +332,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._job is not None:
-            QMessageBox.information(self, "Still working", "Wait for metadata or captions to finish.")
+            QMessageBox.information(self, "Still working", "Wait for the current job to finish.")
             event.ignore()
             return
         if not self._confirm_discard():
@@ -449,19 +450,43 @@ class MainWindow(QMainWindow):
     def validate(self) -> None:
         if self.repo is None:
             return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
         self.editor.apply_pending()
-        errors = validate_save(self.repo)
-        messages = check_messages(self.repo)
+        repo = self.repo
+        self._validate_result = None
+
+        def work() -> str:
+            errors = validate_save(repo)
+            messages, summary = check_report(repo)
+            self._validate_result = (errors, messages, summary)
+            return "Checking…"
+
+        self.statusBar().showMessage("Checking…")
+        self._start_job("Checking…", work)
+
+    def _show_validate_result(self) -> None:
+        if self._validate_result is None:
+            return
+        errors, messages, summary = self._validate_result
+        self._validate_result = None
+        summary_text = "\n".join(summary)
         if not errors and not messages:
-            QMessageBox.information(self, "Validate", "media.yaml is valid and the catalog matches the files.")
-            self.statusBar().showMessage("Valid")
+            text = "media.yaml is valid and the catalog matches the files."
+            if summary_text:
+                text += "\n\n" + summary_text
+            QMessageBox.information(self, "Check", text)
+            self.statusBar().showMessage("Check passed")
             return
         parts: list[str] = []
         if errors:
             parts.append("Save blocked:\n" + "\n".join(errors))
         if messages:
             parts.append("Check:\n" + "\n".join(messages))
-        QMessageBox.warning(self, "Validate", "\n\n".join(parts))
+        if summary_text:
+            parts.append(summary_text)
+        QMessageBox.warning(self, "Check", "\n\n".join(parts))
         self.statusBar().showMessage(f"{len(errors)} save error(s), {len(messages)} check note(s)")
 
     def add_selected(self) -> None:
@@ -1191,7 +1216,7 @@ class MainWindow(QMainWindow):
         self.act_revert.setEnabled(dirty)
         self.act_revert.setVisible(dirty)
         self.act_refresh.setEnabled(has_repo)
-        self.act_validate.setEnabled(has_repo)
+        self.act_validate.setEnabled(has_repo and self._job is None)
         self.act_add_all.setEnabled(has_repo)
         self._update_archive_actions()
         self.act_play.setEnabled(has_repo)
@@ -1240,9 +1265,13 @@ class MainWindow(QMainWindow):
             self.editor.show_item(item.rel, item.findings, apply=False)
         self._clear_job()
         self._update_chrome()
+        if self._validate_result is not None:
+            self._show_validate_result()
+            return
         self.statusBar().showMessage(message)
 
     def _job_failed(self, message: str) -> None:
+        self._validate_result = None
         self._clear_job()
         QMessageBox.warning(self, "Could not finish", message)
         self._update_chrome()

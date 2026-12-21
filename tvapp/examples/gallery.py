@@ -262,7 +262,7 @@ class GalleryWindow(QMainWindow):
         tree.addTopLevelItem(root)
         tree.expandAll()
         listing = QListWidget()
-        listing.addItems(["Open repository", "Save", "Refresh", "Validate", "Archive"])
+        listing.addItems(["Open repository", "Save", "Refresh", "Check", "Archive"])
         listing.setCurrentRow(1)
         splitter.addWidget(tree)
         splitter.addWidget(listing)

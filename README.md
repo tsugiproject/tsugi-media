@@ -30,7 +30,7 @@ On macOS, from this repo:
 bin/install-macos.sh
 ```
 
-Re-run it whenever you like. It installs `ffmpeg`, `whisper-cpp`, and `llama.cpp` with Homebrew when those commands are missing, downloads `~/models/ggml-medium.bin` and `~/models/Qwen3-4B-Q4_K_M.gguf` when those files are missing, and links `tv` into `~/bin`. Python 3.9+ has to already be on `PATH`. `check`, `init`, and `meta` use only the standard library. `ffprobe` fills in duration.
+Re-run it whenever you like. It installs `ffmpeg`, `whisper-cpp`, and `llama.cpp` with Homebrew when those commands are missing, downloads `~/models/ggml-medium.bin` and `~/models/Qwen3-4B-Q4_K_M.gguf` when those files are missing, and links `tv` into `~/bin`. Python 3.9+ has to already be on `PATH`. `init` uses only the standard library. `check` probes each video with `ffprobe`. `ffprobe` also fills in duration.
 
 `WHISPER_MODEL` or `MODEL` overrides the Whisper model. `WHISPER` overrides `whisper-cli`. `LLAMA_MODEL` overrides the Qwen file. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset.
 
@@ -59,7 +59,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 
 | Command | What it does |
 | --- | --- |
-| `tv check` | Videos missing from `media.yaml`, entries with no file, size mismatches, duplicate keys. A missing caption, a caption made for a different file size, or an AI draft older than the caption transcript, is reported and is not a failure. |
+| `tv check` | Pre-upload look at the folder: videos missing from `media.yaml`, entries with no file, size mismatches, duplicate keys, files whose suffix says video but whose bytes are a JPEG or other non-video, and `.vtt` or `.srt` files whose first lines are not that caption format. A missing caption, a caption made for a different file size, or an AI draft older than the caption transcript, is reported and is not a failure. |
 | `tv check --hashes` | Also recompute sha256. Slow on a full lecture. |
 | `tv init` | Add an entry for every video the file does not already name. Dry run. |
 | `tv init --apply` | Write those entries. Existing titles and keys are left as they are. |

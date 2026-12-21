@@ -27,6 +27,7 @@ from tvutil.catalog import (
     VIDEO_EXT,
     caption_rel,
     check_folder,
+    check_summary_lines,
     entry_archived,
     entry_map,
     file_sha256,
@@ -475,10 +476,14 @@ def validate_save(repo: Repository) -> list[str]:
 
 
 def check_messages(repo: Repository, *, hashes: bool = False) -> list[str]:
-    lines: list[str] = []
-    for item in check_folder(repo.folder, hashes=hashes):
-        lines.append(f"{item.kind}: {item.rel}: {item.detail}")
-    return lines
+    messages, _summary = check_report(repo, hashes=hashes)
+    return messages
+
+
+def check_report(repo: Repository, *, hashes: bool = False) -> tuple[list[str], list[str]]:
+    findings = check_folder(repo.folder, hashes=hashes)
+    messages = [f"{item.kind}: {item.rel}: {item.detail}" for item in findings]
+    return messages, check_summary_lines(repo.folder, findings)
 
 
 def save_repository(repo: Repository, *, overwrite: bool = False) -> bool:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -14,6 +15,33 @@ from typing import Any
 from tvutil.yamlio import YamlError, load_file, write_file
 
 VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpg", ".mpeg"}
+CAPTION_EXT = {".vtt", ".srt"}
+CAPTION_HEAD_LINES = 12
+VTT_CUE = re.compile(
+    r"(?:\d{1,2}:)?\d{2}:\d{2}\.\d{3}\s+-->\s+(?:\d{1,2}:)?\d{2}:\d{2}\.\d{3}"
+)
+SRT_CUE = re.compile(
+    r"\d{1,2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{1,2}:\d{2}:\d{2},\d{3}"
+)
+STILL_FORMATS = {
+    "bmp_pipe",
+    "gif",
+    "image2",
+    "image2pipe",
+    "jpeg_pipe",
+    "jpegls_pipe",
+    "pam_pipe",
+    "pgm_pipe",
+    "pgmyuv_pipe",
+    "png_pipe",
+    "ppm_pipe",
+    "sgi_pipe",
+    "sunrast_pipe",
+    "tiff_pipe",
+    "webp_pipe",
+    "xbm_pipe",
+    "xwd_pipe",
+}
 NEW_FILE_COMMENT = [
     "# Drop this folder on Upload. Tsugi Video reads media.yaml.",
     "# collection is omitted so the selected collection is used.",
@@ -77,6 +105,72 @@ def videos_in(folder: Path) -> list[str]:
     return sorted(found)
 
 
+def caption_files_in(folder: Path) -> list[str]:
+    """Every .vtt and .srt in the collection, including captions/ and whisper/."""
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(folder):
+        rel_dir = Path(dirpath).relative_to(folder)
+        dirnames[:] = sorted(name for name in dirnames if not name.startswith("."))
+        if rel_dir == Path("."):
+            dirnames[:] = [name for name in dirnames if name != "archive"]
+        for name in filenames:
+            if name.startswith("."):
+                continue
+            if Path(name).suffix.lower() not in CAPTION_EXT:
+                continue
+            found.append((Path(dirpath) / name).relative_to(folder).as_posix())
+    return sorted(found)
+
+
+def caption_problem(path: Path) -> str | None:
+    """None when the first lines look like WebVTT or SRT. Otherwise why they do not."""
+    try:
+        raw = path.read_bytes()[:8192]
+    except OSError as exc:
+        return f"cannot read file: {exc}"
+    if b"\0" in raw:
+        return "file is not text"
+    lines = raw.decode("utf-8-sig", errors="replace").splitlines()[:CAPTION_HEAD_LINES]
+    suffix = path.suffix.lower()
+    if suffix == ".vtt":
+        return _vtt_problem(lines)
+    if suffix == ".srt":
+        return _srt_problem(lines)
+    return None
+
+
+def _vtt_problem(lines: list[str]) -> str | None:
+    if not lines or all(line.strip() == "" for line in lines):
+        return "empty file"
+    first = lines[0].strip()
+    if not re.match(r"WEBVTT(?:\s|$)", first):
+        if first.isdigit() or any(SRT_CUE.search(line) for line in lines):
+            return "looks like SRT; WebVTT must start with WEBVTT"
+        return "does not start with WEBVTT"
+    if any(VTT_CUE.search(line) for line in lines):
+        return None
+    if any(SRT_CUE.search(line) for line in lines):
+        return "cue timing uses a comma; WebVTT uses a period"
+    return "no WebVTT cue timing in the first lines"
+
+
+def _srt_problem(lines: list[str]) -> str | None:
+    nonempty = [line.strip() for line in lines if line.strip()]
+    if not nonempty:
+        return "empty file"
+    if re.match(r"WEBVTT(?:\s|$)", nonempty[0]):
+        return "looks like WebVTT; SRT starts with a cue number"
+    if not re.fullmatch(r"\d+", nonempty[0]):
+        return "does not start with a cue number"
+    if len(nonempty) < 2:
+        return "no cue timing in the first lines"
+    if SRT_CUE.search(nonempty[1]):
+        return None
+    if VTT_CUE.search(nonempty[1]) or "-->" in nonempty[1]:
+        return "cue timing uses a period; SRT uses a comma"
+    return "second line is not an SRT cue timing"
+
+
 def logical_key_from_path(relative: str) -> str:
     """Same key Tsugi Video builds when media.yaml leaves logical_key blank."""
     relative = relative.replace("\\", "/").strip().strip("/")
@@ -104,6 +198,89 @@ def file_sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def still_kind(path: Path) -> str | None:
+    """A still image or document hiding behind a video suffix, from the first bytes."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(16)
+    except OSError:
+        return None
+    if head.startswith(b"\xff\xd8\xff"):
+        return "JPEG"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "PNG"
+    if head.startswith(b"GIF87a") or head.startswith(b"GIF89a"):
+        return "GIF"
+    if head.startswith(b"BM"):
+        return "BMP"
+    if len(head) >= 12 and head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "WebP"
+    if head.startswith(b"%PDF"):
+        return "PDF"
+    if head.startswith(b"PK"):
+        return "ZIP"
+    return None
+
+
+def video_problem(path: Path, *, probe: bool = True) -> str | None:
+    """None when the file is a video Tsugi Video can encode. Otherwise why it is not."""
+    kind = still_kind(path)
+    if kind:
+        return f"file is a {kind}, not a video"
+    if not probe:
+        return None
+    if shutil.which("ffprobe") is None:
+        return "ffprobe is not installed; cannot confirm this is a video"
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return "ffprobe timed out"
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout).strip().splitlines()
+        detail = err[-1] if err else "ffprobe could not read this file"
+        return f"not a video: {detail}"
+    try:
+        data = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError:
+        return "ffprobe returned unreadable JSON"
+    if not isinstance(data, dict):
+        return "ffprobe returned unreadable JSON"
+    fmt = data.get("format") if isinstance(data.get("format"), dict) else {}
+    format_name = str(fmt.get("format_name") or "")
+    names = {part.strip() for part in format_name.split(",") if part.strip()}
+    if names & STILL_FORMATS:
+        shown = format_name or "still image"
+        return f"ffprobe sees {shown}, not a video"
+    streams = data.get("streams") if isinstance(data.get("streams"), list) else []
+    has_video = any(
+        isinstance(stream, dict) and stream.get("codec_type") == "video" for stream in streams
+    )
+    if not has_video:
+        return "no video stream"
+    raw_duration = fmt.get("duration")
+    try:
+        duration = float(raw_duration)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration <= 0:
+        return "no readable duration"
+    return None
 
 
 def probe_duration(path: Path) -> int | None:
@@ -195,6 +372,24 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
     disk_set = set(on_disk)
     entries = folder.entries
     keys_seen: dict[str, str] = {}
+    probed: set[str] = set()
+    have_ffprobe = shutil.which("ffprobe") is not None
+    if on_disk and not have_ffprobe:
+        findings.append(
+            Finding("media", ".", "ffprobe is not installed; video contents were not probed")
+        )
+
+    def note_video(rel: str) -> None:
+        if rel in probed:
+            return
+        probed.add(rel)
+        path = folder.path / rel
+        if not path.is_file():
+            return
+        detail = video_problem(path, probe=have_ffprobe)
+        if detail:
+            findings.append(Finding("media", rel, detail))
+
     for rel, raw in entries.items():
         if _unsafe(rel):
             findings.append(Finding("unsafe", rel, "path leaves the folder"))
@@ -228,6 +423,7 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
                     continue
                 findings.append(Finding("missing", rel, "named in media.yaml, not in the folder"))
             continue
+        note_video(rel)
         disk_size = path.stat().st_size
         yaml_size = as_int(entry.get("size"))
         if yaml_size is None:
@@ -265,14 +461,52 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
                 )
             )
     for rel in on_disk:
+        note_video(rel)
         if rel not in entries:
             findings.append(Finding("new", rel, "in the folder, not in media.yaml"))
+    for rel in caption_files_in(folder.path):
+        detail = caption_problem(folder.path / rel)
+        if detail:
+            findings.append(Finding("caption", rel, detail))
     return findings
 
 
 def problems(findings: list[Finding]) -> list[Finding]:
     """Captions and a stale AI draft are warnings. The catalog can still match the files."""
     return [item for item in findings if item.kind not in ("captions", "describe")]
+
+
+def check_summary_lines(folder: Folder, findings: list[Finding]) -> list[str]:
+    """Counts of videos probed and caption files whose opening lines were read."""
+    videos = videos_in(folder.path)
+    captions = caption_files_in(folder.path)
+    vtt = [rel for rel in captions if Path(rel).suffix.lower() == ".vtt"]
+    srt = [rel for rel in captions if Path(rel).suffix.lower() == ".srt"]
+    media_failed = {item.rel for item in findings if item.kind == "media" and item.rel != "."}
+    caption_failed = {item.rel for item in findings if item.kind == "caption"}
+    probed = not any(item.kind == "media" and item.rel == "." for item in findings)
+    lines: list[str] = []
+    if videos and not probed:
+        lines.append(
+            f"{len(videos)} video file{'s' if len(videos) != 1 else ''} not probed; ffprobe is not installed"
+        )
+    else:
+        ok = sum(1 for rel in videos if rel not in media_failed)
+        lines.append(_checked_line(ok, len(videos), "file validated as video", "files validated as video"))
+    vtt_ok = sum(1 for rel in vtt if rel not in caption_failed)
+    srt_ok = sum(1 for rel in srt if rel not in caption_failed)
+    lines.append(_checked_line(vtt_ok, len(vtt), "vtt file format checked", "vtt files format checked"))
+    lines.append(
+        _checked_line(srt_ok, len(srt), "srt file format checked", "srt files format checked")
+    )
+    return lines
+
+
+def _checked_line(ok: int, total: int, one: str, many: str) -> str:
+    noun = one if total == 1 else many
+    if ok == total:
+        return f"{total} {noun}"
+    return f"{ok} of {total} {noun}"
 
 
 def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str]:
