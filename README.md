@@ -30,7 +30,7 @@ On macOS, from this repo:
 bin/install-macos.sh
 ```
 
-Re-run it whenever you like. It installs `ffmpeg`, `whisper-cpp`, and `llama.cpp` with Homebrew when those commands are missing, downloads `~/models/ggml-medium.bin` and `~/models/Qwen3-4B-Q4_K_M.gguf` when those files are missing, and links `tv` into `~/bin`. Python 3.9+ has to already be on `PATH`. `init` uses only the standard library. `check` probes each video with `ffprobe`. `ffprobe` also fills in duration.
+Re-run it whenever you like. It installs `ffmpeg`, `whisper-cpp`, and `llama.cpp` with Homebrew when those commands are missing, downloads `~/models/ggml-medium.bin` and `~/models/Qwen3-4B-Q4_K_M.gguf` when those files are missing, and links `tv` and `whisper-one` into `~/bin`. Python 3.9+ has to already be on `PATH`. `init` uses only the standard library. `check` probes each video with `ffprobe`. `ffprobe` also fills in duration.
 
 `WHISPER_MODEL` or `MODEL` overrides the Whisper model. `WHISPER` overrides `whisper-cli`. `LLAMA_MODEL` overrides the Qwen file. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset.
 
@@ -71,6 +71,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper` on the entry. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |
 | `tv captions --apply --force` | Replace captions that already exist. |
+| `whisper-one clip.mp4` | Transcribe one file in any folder. Writes `.txt`, `.srt`, and `.vtt` next to the file. |
 | `tv describe` | List videos whose caption transcript can draft a title and description, whose caption hash changed, or whose finished draft still needs `ai_caption_sha256`. |
 | `tv describe --apply` | Adopt a caption hash for a finished draft, or run `llama-cli`. Fill a blank title and description, or store a draft in `title_ai` and `description_ai`. |
 | `tv describe --apply --only 2026-11-16-Week12.m4v` | One file. |
@@ -89,6 +90,14 @@ Finished WebVTT goes to `captions/` with the same folders and file name as the v
 `tv captions --apply` stores three fields on the entry. `caption_media_size` is the media file's size in bytes when the caption was made. `caption_at` is that day's date. `caption_by` is `whisper` for a caption this tool made. A later run transcribes again when the file's size differs from `caption_media_size`. A caption that has no stored size is left alone, so an existing Rev caption is not replaced just because the field is new. To track one of those, set `caption_media_size` to the file's current size, `caption_at` to the date, and `caption_by` to `rev`.
 
 Vocabulary is one term per line. Replacement rules are `incorrect => correct`. Tabs are an error. The files live in `whisper/` (or next to `media.yaml`) and their names contain `whisper-vocabulary` or `whisper-replacements`. `course_hint` is first in the Whisper prompt. Terms that would overflow the prompt are dropped from the end.
+
+`whisper-one` is the same Whisper pass for a file that is not in a collection. Run it from any directory:
+
+```bash
+whisper-one lecture.mp4
+```
+
+That writes `lecture.txt`, `lecture.srt`, and `lecture.vtt` beside the input. It does not read or write `media.yaml`, and it does not put files in `captions/`. Vocabulary and replacements are taken from a nearby collection when `media.yaml` is above the file. Otherwise it walks up from the file, then `$MEDIA_ROOT`, the current directory, and `~/whisper-vocabulary*` / `~/whisper-replacements*`. `COURSE_HINT` overrides `course_hint` when it is set.
 
 ## Titles and descriptions
 

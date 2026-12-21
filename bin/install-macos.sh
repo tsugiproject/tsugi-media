@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Idempotent macOS setup for tv. Re-run it. Anything already usable is left
 # alone: Homebrew formulas, the Whisper and Qwen models in ~/models, and the
-# ~/bin/tv link. Python 3.9+ has to already be on PATH.
+# ~/bin/tv and ~/bin/whisper-one links. Python 3.9+ has to already be on PATH.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -136,25 +136,27 @@ download_model \
     "https://huggingface.co/ggml-org/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf" \
     "${HOME}/models/Qwen3-4B-Q4_K_M.gguf"
 
-link_tv() {
-    local dest="${HOME}/bin/tv" src="${repo}/bin/tv" current
+link_one() {
+    local name="$1"
+    local dest="${HOME}/bin/${name}" src="${repo}/bin/${name}" current
     mkdir -p "${HOME}/bin"
     if [[ -L "$dest" ]]; then
         current="$(readlink "$dest")"
         if [[ "$current" == "$src" ]]; then
-            check "tv"
+            check "$name"
             return
         fi
     fi
     if [[ -e "$dest" && ! -L "$dest" ]]; then
-        problem "tv" "${dest} exists and is not a symlink"
+        problem "$name" "${dest} exists and is not a symlink"
         return
     fi
     ln -sfn "$src" "$dest"
-    fixed "tv" "linked ${dest}"
+    fixed "$name" "linked ${dest}"
 }
 
-link_tv
+link_one tv
+link_one whisper-one
 
 if [[ ":${PATH}:" != *":${HOME}/bin:"* ]]; then
     echo "note: ${HOME}/bin is not on PATH. Source a collection media.env, or add it to PATH."

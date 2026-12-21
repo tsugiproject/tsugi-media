@@ -2,7 +2,7 @@
 
 One folder is one collection. It holds the videos, `media.yaml` beside them, and optional captions. Upload that folder to Tsugi Video. There is no course site in this repo.
 
-Install the tools once, from this repo, with `bin/install-macos.sh`. That links `tv` into `~/bin`. Each collection then has its own `media.env`.
+Install the tools once, from this repo, with `bin/install-macos.sh`. That links `tv` and `whisper-one` into `~/bin`. Each collection then has its own `media.env`.
 
 ## Layout
 

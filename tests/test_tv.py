@@ -234,6 +234,16 @@ class FolderTests(unittest.TestCase):
             self.assertIn("Learn django", cleaned)
             self.assertNotIn("nope", cleaned)
 
+    def test_replacement_does_not_rewrite_the_corrected_word(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rules = Path(tmp) / "sample-whisper-replacements.txt"
+            rules.write_text("TTsugi => Tsugi\nsugi => Tsugi\n", encoding="utf-8")
+            loaded = load_rules([rules])
+            text = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nThe TTsugi server and sugi\n"
+            cleaned = apply_rules(text, loaded, ".vtt")
+            self.assertIn("The Tsugi server and Tsugi", cleaned)
+            self.assertNotIn("TTsugi", cleaned)
+
 
 class DescribeTests(unittest.TestCase):
     def test_llama_argv_is_one_shot(self) -> None:

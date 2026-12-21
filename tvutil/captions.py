@@ -55,17 +55,16 @@ def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str
     return rows
 
 
-def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bool]:
-    """Run Whisper for videos plan() would transcribe.
-
-    Returns ``(failures, wrote)``. ``wrote`` is true when an entry gained
-    caption_media_size, caption_at, and caption_by.
-    """
+def whisper_bin() -> str:
+    """The whisper-cli binary, or WHISPER when that is set."""
     whisper = shutil.which(os.environ.get("WHISPER") or "whisper-cli")
     if whisper is None:
         raise SystemExit("whisper-cli is not on PATH. Install whisper-cpp, or set WHISPER.")
-    if shutil.which("ffmpeg") is None:
-        raise SystemExit("ffmpeg is not on PATH.")
+    return whisper
+
+
+def whisper_model() -> Path:
+    """ggml model from WHISPER_MODEL, MODEL, or ~/models/ggml-medium.bin."""
     model = Path(
         os.environ.get("WHISPER_MODEL")
         or os.environ.get("MODEL")
@@ -73,6 +72,23 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bo
     ).expanduser()
     if not model.is_file():
         raise SystemExit(f"Whisper model not found: {model}")
+    return model
+
+
+def require_ffmpeg() -> None:
+    if shutil.which("ffmpeg") is None:
+        raise SystemExit("ffmpeg is not on PATH.")
+
+
+def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bool]:
+    """Run Whisper for videos plan() would transcribe.
+
+    Returns ``(failures, wrote)``. ``wrote`` is true when an entry gained
+    caption_media_size, caption_at, and caption_by.
+    """
+    whisper = whisper_bin()
+    require_ffmpeg()
+    model = whisper_model()
 
     prompt, kept, skipped = build_prompt(folder)
     vocab = find_sidecar(folder, "whisper_vocabulary", "whisper-vocabulary")
@@ -143,14 +159,17 @@ def note_caption(folder: Folder, rel: str, *, by: str) -> bool:
     return True
 
 
-def build_prompt(folder: Folder) -> tuple[str, int, int]:
-    hint = text_of(folder.doc.get("course_hint"))
+def load_vocab_terms(paths: list[Path]) -> list[str]:
     terms: list[str] = []
-    for path in find_sidecar(folder, "whisper_vocabulary", "whisper-vocabulary"):
+    for path in paths:
         for line in path.read_text(encoding="utf-8").splitlines():
             stripped = line.strip()
             if stripped and not stripped.startswith("#"):
                 terms.append(stripped)
+    return terms
+
+
+def fit_prompt(hint: str, terms: list[str]) -> tuple[str, int, int]:
     if not terms:
         return hint, 0, 0
     if _units(_prompt(hint, terms)) <= PROMPT_LIMIT:
@@ -162,6 +181,12 @@ def build_prompt(folder: Folder) -> tuple[str, int, int]:
             break
         kept = candidate
     return _prompt(hint, kept), len(kept), len(terms) - len(kept)
+
+
+def build_prompt(folder: Folder) -> tuple[str, int, int]:
+    hint = text_of(folder.doc.get("course_hint"))
+    terms = load_vocab_terms(find_sidecar(folder, "whisper_vocabulary", "whisper-vocabulary"))
+    return fit_prompt(hint, terms)
 
 
 def find_sidecar(folder: Folder, yaml_key: str, needle: str) -> list[Path]:
@@ -220,27 +245,23 @@ def apply_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
         if suffix in {".vtt", ".srt"} and _caption_meta(line):
             cleaned.append(line)
             continue
-        for src, dst in rules:
-            if src in line:
-                line = line.replace(src, dst)
-        cleaned.append(line)
+        cleaned.append(_replace_once(line, rules))
     body = newline.join(cleaned)
     if ends or cleaned:
         body += newline
     return body
 
 
-def _one(
-    folder: Folder,
-    rel: str,
+def transcribe_to(
+    source: Path,
+    dest_stem: Path,
     whisper: str,
     model: Path,
     prompt: str,
     rules: list[tuple[str, str]],
 ) -> None:
-    source = folder.path / rel
-    stem = re.sub(r"\.[^/]+$", "", rel)
-    dest_vtt = folder.path / "captions" / f"{stem}.vtt"
+    """Extract audio, run Whisper, and write dest_stem.vtt/.srt/.txt."""
+    dest_vtt = dest_stem.with_suffix(".vtt")
     dest_vtt.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tv-whisper-") as tmp:
         temp = Path(tmp)
@@ -269,10 +290,22 @@ def _one(
             if not src.is_file():
                 continue
             text = src.read_text(encoding="utf-8")
-            target = folder.path / "captions" / f"{stem}{suffix}"
-            target.write_text(apply_rules(text, rules, suffix), encoding="utf-8")
+            dest_stem.with_suffix(suffix).write_text(apply_rules(text, rules, suffix), encoding="utf-8")
         if not dest_vtt.is_file() or dest_vtt.stat().st_size == 0:
             raise SystemExit("caption file is empty")
+
+
+def _one(
+    folder: Folder,
+    rel: str,
+    whisper: str,
+    model: Path,
+    prompt: str,
+    rules: list[tuple[str, str]],
+) -> None:
+    source = folder.path / rel
+    stem = re.sub(r"\.[^/]+$", "", rel)
+    transcribe_to(source, folder.path / "captions" / stem, whisper, model, prompt, rules)
     print(f"      {caption_rel(rel)}")
 
 
@@ -288,9 +321,32 @@ def _units(text: str) -> int:
     return (len(text.encode("utf-8")) + 1) // 2
 
 
+def supports_prompt(whisper: str) -> bool:
+    return _supports_prompt(whisper)
+
+
 def _supports_prompt(whisper: str) -> bool:
     result = subprocess.run([whisper, "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     return "--prompt" in (result.stdout + result.stderr)
+
+
+def _replace_once(line: str, rules: list[tuple[str, str]]) -> str:
+    """Replace whole-word matches once, longest rule first.
+
+    A short rule such as sugi => Tsugi must not rewrite Tsugi into TTsugi.
+    """
+    if not rules:
+        return line
+    mapping: dict[str, str] = {}
+    for src, dst in rules:
+        if src and src not in mapping:
+            mapping[src] = dst
+    if not mapping:
+        return line
+    pattern = re.compile(
+        r"(?<!\w)(?:" + "|".join(re.escape(src) for src in mapping) + r")(?!\w)"
+    )
+    return pattern.sub(lambda match: mapping[match.group(0)], line)
 
 
 def _caption_meta(line: str) -> bool:
