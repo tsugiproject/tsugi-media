@@ -2,7 +2,7 @@
 
 A native window for one local media collection: the videos, `media.yaml`, and captions. It uses the same folder layout and the same `media.yaml` format as `tv`. It does not invent a new manifest.
 
-The window opens a repository, shows the inventory, lets you edit metadata, and saves `media.yaml` safely. Save stays disabled until something needs writing. Archive moves a video and its captions into the folder named by `MEDIA_ARCHIVE`, such as `../media-archive/py4e`, then writes `media.yaml`. It does not transcribe, draft titles, or upload.
+The window opens a repository, shows the inventory, lets you edit metadata, and saves `media.yaml` safely. Save stays disabled until something needs writing. Archive moves a video and its captions into the folder named by `MEDIA_ARCHIVE`, such as `../media-archive/py4e-archive`, then writes `media.yaml`. It does not transcribe, draft titles, or upload.
 
 ## Install
 
