@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -82,10 +83,24 @@ def open_folder(folder: Path) -> Folder:
             found.doc["entries"] = {}
         if not isinstance(found.doc["entries"], dict):
             raise YamlError("entries must be a mapping")
+        drop_legacy_fields(found)
     else:
         found.preamble = list(NEW_FILE_COMMENT)
         found.doc = {"entries": {}}
     return found
+
+
+def drop_legacy_fields(folder: Folder) -> None:
+    """Forget leftover keys that the catalog no longer uses.
+
+    The file on disk is left alone until the next save.
+    """
+    entries = folder.doc.get("entries")
+    if not isinstance(entries, dict):
+        return
+    for entry in entries.values():
+        if isinstance(entry, dict):
+            entry.pop("ai_title", None)
 
 
 def videos_in(folder: Path) -> list[str]:
@@ -284,31 +299,73 @@ def video_problem(path: Path, *, probe: bool = True) -> str | None:
 
 
 def probe_duration(path: Path) -> int | None:
+    seconds, _created = probe_format(path)
+    return seconds
+
+
+def probe_container_creation(path: Path) -> str | None:
+    _seconds, created = probe_format(path)
+    return created
+
+
+def probe_format(path: Path) -> tuple[int | None, str | None]:
+    """Duration in whole seconds, and the container creation_time, when ffprobe can read them."""
     if shutil.which("ffprobe") is None:
-        return None
+        return None, None
     result = subprocess.run(
         [
             "ffprobe",
             "-v",
             "error",
             "-show_entries",
-            "format=duration",
+            "format=duration:format_tags=creation_time:stream_tags=creation_time",
             "-of",
-            "default=nw=1:nk=1",
+            "json",
             str(path),
         ],
         capture_output=True,
         text=True,
     )
     if result.returncode != 0:
+        return None, None
+    try:
+        data = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError:
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    fmt = data.get("format") if isinstance(data.get("format"), dict) else {}
+    seconds = _duration_seconds(fmt.get("duration"))
+    created = _creation_time(fmt.get("tags"))
+    if created is None:
+        streams = data.get("streams") if isinstance(data.get("streams"), list) else []
+        for stream in streams:
+            if isinstance(stream, dict):
+                created = _creation_time(stream.get("tags"))
+                if created is not None:
+                    break
+    return seconds, created
+
+
+def _duration_seconds(raw: Any) -> int | None:
+    if raw is None:
         return None
-    raw = result.stdout.strip()
-    if not raw or raw.upper() == "N/A":
+    text = str(raw).strip()
+    if text == "" or text.upper() == "N/A":
         return None
     try:
-        return int(float(raw))
+        return int(float(text))
     except ValueError:
         return None
+
+
+def _creation_time(tags: Any) -> str | None:
+    if not isinstance(tags, dict):
+        return None
+    text = str(tags.get("creation_time") or "").strip()
+    if text == "" or text.upper() == "N/A":
+        return None
+    return text
 
 
 def duration_text(seconds: int) -> str:
@@ -366,7 +423,7 @@ class Finding:
     detail: str
 
 
-def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
+def check_folder(folder: Folder, *, hashes: bool, probe: bool = True) -> list[Finding]:
     findings: list[Finding] = []
     on_disk = videos_in(folder.path)
     disk_set = set(on_disk)
@@ -374,13 +431,13 @@ def check_folder(folder: Folder, *, hashes: bool) -> list[Finding]:
     keys_seen: dict[str, str] = {}
     probed: set[str] = set()
     have_ffprobe = shutil.which("ffprobe") is not None
-    if on_disk and not have_ffprobe:
+    if probe and on_disk and not have_ffprobe:
         findings.append(
             Finding("media", ".", "ffprobe is not installed; video contents were not probed")
         )
 
     def note_video(rel: str) -> None:
-        if rel in probed:
+        if not probe or rel in probed:
             return
         probed.add(rel)
         path = folder.path / rel
@@ -510,11 +567,13 @@ def _checked_line(ok: int, total: int, one: str, many: str) -> str:
 
 
 def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str]:
-    """Refresh size, sha256, and duration, and fill a blank logical_key.
+    """Refresh size, sha256, duration, and container_creation, and fill a blank logical_key.
 
     Titles, tags, descriptions, and every other field stay as they are.
     A key that is already set is not replaced. A matching size keeps the
-    existing sha256 unless --all is set.
+    existing sha256 unless --all is set. A size change is treated as a
+    replaced file: duration and container_creation are read again and
+    added_at is set to today.
     """
     notes: list[str] = []
     wanted = set(only)
@@ -534,8 +593,16 @@ def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str
         have_sha = text_of(entry.get("sha256")) != ""
         have_key = text_of(entry.get("logical_key")) != ""
         have_duration = as_int(entry.get("duration")) is not None and text_of(entry.get("duration_text")) != ""
+        have_container = text_of(entry.get("container_creation")) != ""
         size_differs = yaml_size != disk_size
-        if not everything and not size_differs and have_sha and have_duration and have_key:
+        if (
+            not everything
+            and not size_differs
+            and have_sha
+            and have_duration
+            and have_key
+            and have_container
+        ):
             notes.append(f"ok    {rel}")
             continue
         reasons = []
@@ -548,14 +615,24 @@ def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str
         if everything or size_differs or not have_sha:
             entry["sha256"] = file_sha256(path)
             reasons.append("sha256")
-        if everything or not have_duration:
-            seconds = probe_duration(path)
-            if seconds is None:
-                reasons.append("duration unread")
-            else:
-                entry["duration"] = seconds
-                entry["duration_text"] = duration_text(seconds)
-                reasons.append(f"duration {entry['duration_text']}")
+        if everything or size_differs or not have_duration or not have_container:
+            seconds, created = probe_format(path)
+            if everything or size_differs or not have_duration:
+                if seconds is None:
+                    reasons.append("duration unread")
+                else:
+                    entry["duration"] = seconds
+                    entry["duration_text"] = duration_text(seconds)
+                    reasons.append(f"duration {entry['duration_text']}")
+            if everything or size_differs or not have_container:
+                if created is None:
+                    reasons.append("container_creation unread")
+                else:
+                    entry["container_creation"] = created
+                    reasons.append("container_creation")
+        if size_differs:
+            entry["added_at"] = today()
+            reasons.append("added_at")
         folder.entries[rel] = entry
         notes.append(f"meta  {rel}  " + ", ".join(reasons))
     if wanted:
@@ -576,22 +653,35 @@ def add_missing(folder: Folder, *, hint: str | None) -> list[str]:
             notes.append(f"ok    {rel}")
             continue
         path = folder.path / rel
-        seconds = probe_duration(path)
-        title = Path(rel).stem
-        if seconds is not None:
-            title = f"{title} ({title_clock(seconds)})"
-        entry: dict[str, Any] = {
-            "logical_key": logical_key_from_path(rel),
-            "title": title,
-            "size": path.stat().st_size,
-            "sha256": file_sha256(path),
-        }
-        if seconds is not None:
-            entry["duration"] = seconds
-            entry["duration_text"] = duration_text(seconds)
+        entry = new_entry(path, rel)
         folder.entries[rel] = entry
-        notes.append(f"add   {rel}  {entry['logical_key']}  {title}")
+        notes.append(f"add   {rel}  {entry['logical_key']}  {entry['title']}")
     return notes
+
+
+def new_entry(path: Path, rel: str) -> dict[str, Any]:
+    """Catalog fields for a video that is being added to the collection."""
+    seconds, created = probe_format(path)
+    title = Path(rel).stem
+    if seconds is not None:
+        title = f"{title} ({title_clock(seconds)})"
+    entry: dict[str, Any] = {
+        "logical_key": logical_key_from_path(rel),
+        "title": title,
+        "size": path.stat().st_size,
+        "sha256": file_sha256(path),
+        "added_at": today(),
+    }
+    if seconds is not None:
+        entry["duration"] = seconds
+        entry["duration_text"] = duration_text(seconds)
+    if created is not None:
+        entry["container_creation"] = created
+    return entry
+
+
+def today() -> str:
+    return date.today().isoformat()
 
 
 def save(folder: Folder) -> None:

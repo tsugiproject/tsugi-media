@@ -114,6 +114,8 @@ class FolderTests(unittest.TestCase):
                     "libx264",
                     "-c:a",
                     "aac",
+                    "-metadata",
+                    "creation_time=2026-11-16T12:00:00Z",
                     str(clip),
                 ],
                 capture_output=True,
@@ -129,7 +131,66 @@ class FolderTests(unittest.TestCase):
             entry = checked.entries["week/intro.m4v"]
             self.assertEqual(entry["logical_key"], "week_intro")
             self.assertEqual(entry["size"], clip.stat().st_size)
+            self.assertEqual(entry["added_at"], date.today().isoformat())
+            self.assertEqual(entry["container_creation"], "2026-11-16T12:00:00.000000Z")
             self.assertEqual(checked.doc["course_hint"], "Sample course")
+
+    def test_meta_fills_missing_container_creation(self) -> None:
+        ffmpeg = subprocess.run(["ffmpeg", "-version"], capture_output=True)
+        if ffmpeg.returncode != 0:
+            self.skipTest("ffmpeg is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "clip.m4v"
+            made = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=160x120:d=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=16000:cl=mono",
+                    "-shortest",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    "-metadata",
+                    "creation_time=2026-12-07T20:00:00Z",
+                    str(clip),
+                ],
+                capture_output=True,
+            )
+            self.assertEqual(made.returncode, 0, made.stderr.decode())
+            digest = file_sha256(clip)
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    logical_key: clip\n"
+                "    title: Clip\n"
+                f"    size: {clip.stat().st_size}\n"
+                f"    sha256: {digest}\n"
+                "    duration: 1\n"
+                "    duration_text: '00:01'\n"
+                "    added_at: '2026-12-01'\n",
+                encoding="utf-8",
+            )
+            opened = open_folder(folder)
+            notes = apply_meta(opened, only=[], everything=False)
+            self.assertTrue(any("container_creation" in line for line in notes))
+            save(opened)
+            again = open_folder(folder)
+            self.assertTrue(any(line.startswith("ok    ") for line in apply_meta(again, only=[], everything=False)))
+            entry = open_folder(folder).entries["clip.m4v"]
+            self.assertEqual(entry["container_creation"], "2026-12-07T20:00:00.000000Z")
+            self.assertEqual(entry["added_at"], "2026-12-01")
+            self.assertEqual(entry["title"], "Clip")
 
     def test_meta_fills_key_and_hash_without_dropping_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,11 +209,14 @@ class FolderTests(unittest.TestCase):
                 "    size: 1\n"
                 "    duration: 751\n"
                 "    duration_text: '12:31'\n"
+                "    container_creation: '2026-11-16T12:00:00.000000Z'\n"
                 "    description: |\n"
                 "      Kept description.\n",
                 encoding="utf-8",
             )
             opened = open_folder(folder)
+            self.assertNotIn("ai_title", opened.entries["01-Intro/01-Intro-A.m4v"])
+            self.assertIn("ai_title:", (folder / "media.yaml").read_text(encoding="utf-8"))
             notes = apply_meta(opened, only=[], everything=False)
             self.assertTrue(any("logical_key" in line and "sha256" in line for line in notes))
             save(opened)
@@ -161,7 +225,8 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(entry["size"], clip.stat().st_size)
             self.assertEqual(len(entry["sha256"]), 64)
             self.assertEqual(entry["title"], "Why Program")
-            self.assertEqual(entry["ai_title"], "Kept AI title")
+            self.assertNotIn("ai_title", entry)
+            self.assertNotIn("ai_title:", (folder / "media.yaml").read_text(encoding="utf-8"))
             self.assertEqual(entry["tags"], "python, py4e")
             self.assertEqual(entry["youtube_id"], "xyz")
             self.assertEqual(entry["md5"], "abc")
@@ -171,6 +236,8 @@ class FolderTests(unittest.TestCase):
             kept = open_folder(folder).entries["01-Intro/01-Intro-A.m4v"]
             self.assertEqual(kept["logical_key"], "01_Intro_01_Intro_A")
             self.assertEqual(kept["tags"], "python, py4e")
+            self.assertEqual(kept["added_at"], date.today().isoformat())
+            self.assertEqual(kept["container_creation"], "2026-11-16T12:00:00.000000Z")
 
     def test_caption_plan_reruns_when_the_media_file_changes_size(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -598,6 +665,7 @@ class CliTests(unittest.TestCase):
             text = (folder / "media.yaml").read_text(encoding="utf-8")
             self.assertIn("logical_key: clip", text)
             self.assertIn("sha256:", text)
+            self.assertIn("added_at:", text)
 
     def test_all_apply_leaves_a_finished_folder_alone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -621,6 +689,7 @@ class CliTests(unittest.TestCase):
                 "    sha256: abc\n"
                 "    duration: 1\n"
                 "    duration_text: '0:01'\n"
+                "    container_creation: '2026-11-16T12:00:00.000000Z'\n"
                 f"    ai_caption_sha256: {digest}\n"
                 "    description_ai: |\n"
                 "      Draft.\n"

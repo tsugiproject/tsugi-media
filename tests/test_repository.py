@@ -23,7 +23,9 @@ from tvutil.repository import (
     unarchive_item,
     check_messages,
     collection_keys,
+    visible_collection_keys,
     discovered_files,
+    extra_entry_fields,
     find_repository,
     inventory,
     is_dirty,
@@ -118,6 +120,29 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(discovered_files(repo), ["new-clip.m4v"])
             self.assertEqual(missing_files(repo), ["missing.m4v"])
 
+    def test_inventory_without_probe_keeps_media_findings(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            repo = open_repository(folder)
+            rows = inventory(repo)
+            intro = next(row for row in rows if row.rel == "week/intro.m4v")
+            media = [text for text in intro.findings if text.startswith("media:")]
+            self.assertTrue(media)
+            set_entry_field(repo, "week/intro.m4v", "title", "Renamed")
+            with patch("tvutil.catalog.video_problem") as probe:
+                refreshed = {
+                    row.rel: row for row in inventory(repo, probe=False, previous=rows)
+                }
+                probe.assert_not_called()
+            self.assertEqual(refreshed["week/intro.m4v"].title, "Renamed")
+            self.assertEqual(
+                [text for text in refreshed["week/intro.m4v"].findings if text.startswith("media:")],
+                media,
+            )
+
     def test_check_messages_include_new_and_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -129,6 +154,28 @@ class InventoryTests(unittest.TestCase):
 
 
 class EditTests(unittest.TestCase):
+    def test_read_drops_ai_title_without_marking_dirty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            path = folder / "media.yaml"
+            text = path.read_text(encoding="utf-8").replace(
+                "    title: Intro\n",
+                "    title: Intro\n    title_ai: New draft\n    ai_title: Old draft\n",
+            )
+            path.write_text(text, encoding="utf-8")
+            repo = open_repository(folder)
+            entry = repo.folder.entries["week/intro.m4v"]
+            self.assertEqual(entry["title_ai"], "New draft")
+            self.assertNotIn("ai_title", entry)
+            self.assertFalse(is_dirty(repo))
+            self.assertIn("ai_title: Old draft", path.read_text(encoding="utf-8"))
+            set_entry_field(repo, "week/intro.m4v", "title", "Intro lecture")
+            self.assertTrue(save_repository(repo))
+            saved = path.read_text(encoding="utf-8")
+            self.assertNotIn("ai_title:", saved)
+            self.assertIn("title_ai: New draft", saved)
+
     def test_edit_keeps_unknown_fields_and_marks_dirty(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -145,6 +192,10 @@ class EditTests(unittest.TestCase):
             self.assertEqual(entry["title"], "Why Program")
             self.assertEqual(entry["logical_key"], "INTRO")
             self.assertEqual(entry["youtube_id"], "keep-me")
+            extras = extra_entry_fields(loaded, "week/intro.m4v")
+            self.assertNotIn("youtube_id", extras)
+            self.assertNotIn("md5", extras)
+            self.assertNotIn("kaltura_id", extras)
             self.assertIn("Kept description.", entry["description"])
             self.assertEqual(loaded.folder.doc["course_hint"], "Updated hint")
             self.assertEqual(loaded.folder.preamble[0], "# Drop this folder on Upload. Tsugi Video reads media.yaml.")
@@ -172,6 +223,27 @@ class EditTests(unittest.TestCase):
             self.assertEqual(loaded.folder.doc["course_hint"], "Updated")
             self.assertEqual(loaded.folder.doc["title_ordinal_start"], 0)
             self.assertIsNone(loaded.folder.doc["kaltura_partner_id"])
+            self.assertNotIn("kaltura_partner_id", visible_collection_keys(loaded))
+
+    def test_kaltura_fields_show_together_when_one_is_set(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "media.yaml").write_text(
+                "kaltura_partner_id: 12345\n"
+                "kaltura_service_url: null\n"
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    kaltura_id: null\n",
+                encoding="utf-8",
+            )
+            repo = open_repository(folder)
+            shown = visible_collection_keys(repo)
+            self.assertIn("kaltura_partner_id", shown)
+            self.assertIn("kaltura_service_url", shown)
+            self.assertIn("kaltura_category_id", shown)
+            self.assertIn("kaltura_playlist_id", shown)
+            self.assertIn("kaltura_id", extra_entry_fields(repo, "clip.m4v"))
 
     def test_add_discovered_does_not_rewrite_existing_titles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,6 +254,8 @@ class EditTests(unittest.TestCase):
             self.assertTrue(any(line.startswith("add ") for line in notes))
             self.assertEqual(repo.folder.entries["week/intro.m4v"]["title"], "Intro")
             self.assertEqual(repo.folder.entries["new-clip.m4v"]["logical_key"], "new_clip")
+            self.assertEqual(repo.folder.entries["new-clip.m4v"]["added_at"], date.today().isoformat())
+            self.assertNotIn("added_at", repo.folder.entries["week/intro.m4v"])
             self.assertEqual(discovered_files(repo), [])
             self.assertTrue(is_dirty(repo))
 
@@ -371,6 +445,9 @@ class ArchiveTests(unittest.TestCase):
             entry = open_repository(folder).folder.entries["week/intro.m4v"]
             self.assertNotIn("archived", entry)
             self.assertEqual(entry["logical_key"], "week_intro")
+            self.assertEqual(entry["size"], len(b"new recording"))
+            self.assertEqual(entry["added_at"], date.today().isoformat())
+            self.assertNotEqual(entry["sha256"], "abc")
             self.assertTrue((archive / "week" / "intro-2026-12-19.m4v").is_file())
 
     def test_refresh_keeps_the_entry_when_the_replacement_extension_changes(self) -> None:
@@ -391,6 +468,8 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(entry["logical_key"], "week_intro")
             self.assertEqual(entry["title"], "Intro")
             self.assertEqual(entry["youtube_id"], "keep-me")
+            self.assertEqual(entry["size"], len(b"new mov recording"))
+            self.assertEqual(entry["added_at"], date.today().isoformat())
             self.assertNotIn("archived", entry)
             self.assertTrue(save_repository(loaded))
             saved = open_repository(folder)
@@ -425,7 +504,12 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(entry["logical_key"], "week_intro")
             self.assertEqual(entry["title"], "Intro")
             self.assertEqual(entry["youtube_id"], "keep-me")
+            self.assertEqual(entry["size"], len(b"replacement mov"))
+            self.assertEqual(entry["added_at"], date.today().isoformat())
+            self.assertNotEqual(entry["sha256"], "abc")
             self.assertNotIn("archived", entry)
+            rows = {row.rel: row for row in inventory(saved)}
+            self.assertNotIn("size mismatch", rows["week/intro.mov"].status)
             self.assertTrue((archive / "week" / "intro-2026-12-19.m4v").is_file())
 
     def test_replacement_destinations_keep_the_new_suffix(self) -> None:
@@ -459,6 +543,8 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(entry["logical_key"], "week_intro")
             self.assertEqual(entry["title"], "Intro")
             self.assertEqual(entry["youtube_id"], "keep-me")
+            self.assertEqual(entry["size"], len(b"replacement mov"))
+            self.assertEqual(entry["added_at"], date.today().isoformat())
             self.assertNotIn("archived", entry)
             self.assertTrue((archive / "week" / "intro-2026-12-19.m4v").is_file())
 
@@ -469,13 +555,18 @@ class ArchiveTests(unittest.TestCase):
             repo = open_repository(folder)
             notes = refresh_metadata(repo, "week/intro.m4v")
             self.assertTrue(any(line.startswith("meta ") for line in notes))
-            loaded = open_repository(folder)
-            entry = loaded.folder.entries["week/intro.m4v"]
+            self.assertTrue(is_dirty(repo))
+            self.assertEqual(open_repository(folder).folder.entries["week/intro.m4v"]["sha256"], "abc")
+            entry = repo.folder.entries["week/intro.m4v"]
             self.assertEqual(entry["size"], 11)
             self.assertEqual(entry["title"], "Intro")
             self.assertNotEqual(entry["sha256"], "abc")
-            rows = {row.rel: row for row in inventory(loaded)}
+            self.assertNotIn("added_at", entry)
+            rows = {row.rel: row for row in inventory(repo)}
             self.assertNotIn("size mismatch", rows["week/intro.m4v"].status)
+            self.assertTrue(save_repository(repo))
+            loaded = open_repository(folder)
+            self.assertNotEqual(loaded.folder.entries["week/intro.m4v"]["sha256"], "abc")
 
     def test_generate_ai_text_needs_caption_txt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

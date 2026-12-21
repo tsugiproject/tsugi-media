@@ -19,6 +19,17 @@ from tests.test_repository import _write_sample
 from tvutil.repository import archive_item, open_repository, set_media_archive
 
 
+def _wait_for_job(window, app, timeout: float = 5.0) -> None:
+    import time
+
+    deadline = time.time() + timeout
+    while window._job is not None and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    if window._job is not None:
+        raise AssertionError("job did not finish")
+
+
 class StartFolderTests(unittest.TestCase):
     def test_command_line_wins_over_media_root(self) -> None:
         with patch.dict(os.environ, {"MEDIA_ROOT": "/tmp/from-env"}):
@@ -215,6 +226,7 @@ class ReplaceNameTests(unittest.TestCase):
             archive_item(repo, "week/intro.m4v", when=date(2026, 12, 19))
             window = MainWindow()
             window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
             window._select_rel("week/intro.m4v")
             with patch("tvapp.window.QFileDialog.getOpenFileName", return_value=(str(incoming), "")), patch.object(
                 window, "_choose_replace_name", return_value="week/lecture.mov"
@@ -225,13 +237,147 @@ class ReplaceNameTests(unittest.TestCase):
             saved = open_repository(folder)
             self.assertIn("week/lecture.mov", saved.folder.entries)
             self.assertEqual(saved.folder.entries["week/lecture.mov"]["title"], "Intro")
+            self.assertEqual(saved.folder.entries["week/lecture.mov"]["size"], len(b"replacement mov"))
+            self.assertEqual(saved.folder.entries["week/lecture.mov"]["added_at"], date.today().isoformat())
+            window.close()
+
+
+class MetadataSaveTests(unittest.TestCase):
+    def test_refresh_metadata_enables_save(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("week/intro.m4v")
+            self.assertFalse(window.act_save.isEnabled())
+            window.refresh_selected_metadata()
+            _wait_for_job(window, app)
+            app.processEvents()
+            self.assertTrue(window.act_save.isEnabled())
+            self.assertEqual(open_repository(folder).folder.entries["week/intro.m4v"]["sha256"], "abc")
+            window.save()
+            self.assertFalse(window.act_save.isEnabled())
+            self.assertNotEqual(open_repository(folder).folder.entries["week/intro.m4v"]["sha256"], "abc")
+            window.close()
+
+    def test_editing_a_title_updates_the_tree_without_reprobing(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("week/intro.m4v")
+            with patch("tvutil.catalog.video_problem") as probe:
+                window.editor._entry_edits["title"].setText("Renamed")
+                app.processEvents()
+                probe.assert_not_called()
+            self.assertTrue(window.act_save.isEnabled())
+            titles: list[str] = []
+
+            def walk(item) -> None:
+                if item.data(0, Qt.ItemDataRole.UserRole) == "week/intro.m4v":
+                    titles.append(item.text(2))
+                for index in range(item.childCount()):
+                    walk(item.child(index))
+
+            for index in range(window.tree.topLevelItemCount()):
+                walk(window.tree.topLevelItem(index))
+            self.assertEqual(titles, ["Renamed"])
+            window.save()
+            self.assertEqual(
+                open_repository(folder).folder.entries["week/intro.m4v"]["title"],
+                "Renamed",
+            )
+            window.close()
+
+    def test_empty_added_at_accepts_typing(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("week/intro.m4v")
+            added = window.editor._entry_edits["added_at"]
+            created = window.editor._entry_edits["container_creation"]
+            youtube = window.editor._entry_edits["youtube_id"]
+            self.assertEqual(added.text(), "")
+            self.assertFalse(added.isReadOnly())
+            self.assertFalse(created.isReadOnly())
+            self.assertFalse(youtube.isReadOnly())
+            added.setText("2026-12-01")
+            youtube.setText("abc123")
+            app.processEvents()
+            self.assertTrue(window.act_save.isEnabled())
+            window.save()
+            saved = open_repository(folder).folder.entries["week/intro.m4v"]
+            self.assertEqual(saved["added_at"], "2026-12-01")
+            self.assertEqual(saved["youtube_id"], "abc123")
+            window.close()
+
+
+class OpenProgressTests(unittest.TestCase):
+    def test_open_shows_loading_then_the_inventory(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Loading…")
+            self.assertEqual(window.statusBar().currentMessage(), "Loading…")
+            _wait_for_job(window, app)
+            self.assertIsNone(window._job)
+            self.assertIsNone(window._progress)
+            self.assertIsNotNone(window.repo)
+            self.assertEqual(window.repo.path, folder.resolve())
+            self.assertTrue(any(row.rel == "week/intro.m4v" for row in window.rows))
+            self.assertEqual(window.statusBar().currentMessage(), f"Opened {folder.resolve()}")
             window.close()
 
 
 class ValidateProgressTests(unittest.TestCase):
     def test_validate_shows_started_then_the_result(self) -> None:
-        import time
-
         from PySide6.QtWidgets import QApplication, QMessageBox
 
         from tvapp.qt_bootstrap import apply_theme
@@ -246,16 +392,14 @@ class ValidateProgressTests(unittest.TestCase):
             _write_sample(folder)
             window = MainWindow()
             window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
             with patch.object(QMessageBox, "information") as info, patch.object(QMessageBox, "warning") as warning:
                 window.validate()
                 self.assertIsNotNone(window._progress)
                 self.assertEqual(window._progress.labelText(), "Checking…")
                 self.assertEqual(window.statusBar().currentMessage(), "Checking…")
                 self.assertEqual(window.act_validate.text(), "Check")
-                deadline = time.time() + 5
-                while window._job is not None and time.time() < deadline:
-                    app.processEvents()
-                    time.sleep(0.01)
+                _wait_for_job(window, app)
                 self.assertIsNone(window._job)
                 self.assertIsNone(window._progress)
                 self.assertTrue(info.called or warning.called)

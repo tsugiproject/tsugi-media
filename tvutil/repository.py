@@ -23,21 +23,21 @@ from tvutil.catalog import (
     Folder,
     add_missing,
     apply_meta,
+    new_entry,
+    today,
     as_int,
     VIDEO_EXT,
     caption_rel,
     check_folder,
     check_summary_lines,
+    Finding,
+    drop_legacy_fields,
     entry_archived,
     entry_map,
-    file_sha256,
     logical_key_from_path,
-    probe_duration,
     problems,
     text_of,
-    title_clock,
     videos_in,
-    duration_text,
 )
 from tvutil.yamlio import YamlError, dumps, load_file, write_file
 
@@ -53,6 +53,12 @@ COLLECTION_FIELDS = (
     "whisper_vocabulary",
     "whisper_replacements",
 )
+KALTURA_COLLECTION_FIELDS = (
+    "kaltura_partner_id",
+    "kaltura_service_url",
+    "kaltura_category_id",
+    "kaltura_playlist_id",
+)
 ENTRY_TEXT_FIELDS = (
     "logical_key",
     "title",
@@ -62,6 +68,10 @@ ENTRY_TEXT_FIELDS = (
     "caption_at",
     "caption_by",
     "ai_caption_sha256",
+    "added_at",
+    "container_creation",
+    "youtube_id",
+    "md5",
 )
 ENTRY_INT_FIELDS = ("size", "duration", "caption_media_size")
 ENTRY_BLOCK_FIELDS = ("description", "description_ai")
@@ -185,6 +195,7 @@ def open_repository(path: Path) -> Repository:
             folder.doc["entries"] = {}
         if not isinstance(folder.doc["entries"], dict):
             raise RepositoryError("media.yaml: entries must be a mapping")
+        drop_legacy_fields(folder)
     else:
         folder.preamble = list(NEW_FILE_COMMENT)
         folder.doc = {"entries": {}}
@@ -212,10 +223,21 @@ def current_text(repo: Repository) -> str:
     return _dump(repo.folder)
 
 
-def inventory(repo: Repository) -> list[MediaItem]:
-    """Rows for the media table: manifest entries plus videos only on disk."""
+def inventory(
+    repo: Repository,
+    *,
+    probe: bool = True,
+    previous: list[MediaItem] | None = None,
+) -> list[MediaItem]:
+    """Rows for the media table: manifest entries plus videos only on disk.
+
+    probe=False skips ffprobe. Pass the last rows as previous so media
+    findings from the last probe stay on the table.
+    """
     folder = repo.folder
-    findings = check_folder(folder, hashes=False)
+    findings = check_folder(folder, hashes=False, probe=probe)
+    if not probe and previous:
+        findings.extend(_kept_media_findings(previous, findings))
     by_rel: dict[str, list] = {}
     for item in findings:
         by_rel.setdefault(item.rel, []).append(item)
@@ -224,6 +246,22 @@ def inventory(repo: Repository) -> list[MediaItem]:
     for rel in sorted(names):
         rows.append(_item(folder, rel, by_rel.get(rel, [])))
     return rows
+
+
+def _kept_media_findings(previous: list[MediaItem], findings: list[Finding]) -> list[Finding]:
+    have = {(item.kind, item.rel, item.detail) for item in findings}
+    kept: list[Finding] = []
+    for row in previous:
+        for text in row.findings:
+            if not text.startswith("media: "):
+                continue
+            detail = text[7:]
+            key = ("media", row.rel, detail)
+            if key in have:
+                continue
+            kept.append(Finding("media", row.rel, detail))
+            have.add(key)
+    return kept
 
 
 def collection_values(repo: Repository) -> dict[str, str]:
@@ -241,6 +279,36 @@ def collection_keys(repo: Repository) -> list[str]:
         if key != "entries" and key not in keys:
             keys.append(key)
     return keys
+
+
+def visible_collection_keys(repo: Repository) -> list[str]:
+    """Collection keys for the editor. Kaltura stays hidden until one value is set."""
+    keys = collection_keys(repo)
+    if kaltura_in_use(repo):
+        for key in KALTURA_COLLECTION_FIELDS:
+            if key not in keys:
+                keys.append(key)
+        return keys
+    return [key for key in keys if not key.startswith("kaltura_")]
+
+
+def kaltura_in_use(repo: Repository) -> bool:
+    """True when any collection or entry Kaltura field has a value."""
+    for key, value in repo.folder.doc.items():
+        if key.startswith("kaltura_") and _field_set(value):
+            return True
+    for raw in repo.folder.entries.values():
+        if isinstance(raw, dict) and _field_set(raw.get("kaltura_id")):
+            return True
+    return False
+
+
+def _field_set(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str) and value.strip() == "":
+        return False
+    return True
 
 
 def extra_collection_fields(repo: Repository) -> dict[str, Any]:
@@ -360,7 +428,10 @@ def entry_values(repo: Repository, rel: str) -> dict[str, Any]:
 
 def extra_entry_fields(repo: Repository, rel: str) -> dict[str, Any]:
     values = entry_values(repo, rel)
-    return {key: value for key, value in values.items() if key not in ENTRY_KNOWN_FIELDS}
+    extras = {key: value for key, value in values.items() if key not in ENTRY_KNOWN_FIELDS}
+    if not kaltura_in_use(repo):
+        extras.pop("kaltura_id", None)
+    return extras
 
 
 def set_entry_field(repo: Repository, rel: str, key: str, value: Any) -> None:
@@ -666,7 +737,8 @@ def accept_replacements(repo: Repository) -> list[str]:
 
     The same path reuses the slot as-is. The same stem with a new extension,
     such as .mp4 replaced by .mov, keeps the entry and changes only the path.
-    Titles, keys, and descriptions stay. Save writes the catalog.
+    Titles, keys, and descriptions stay. Size, sha256, duration,
+    added_at, and container_creation are refreshed from the new file.
     """
     found: list[str] = []
     for rel, raw in list(repo.folder.entries.items()):
@@ -676,6 +748,7 @@ def accept_replacements(repo: Repository) -> list[str]:
             continue
         _clear_archived(raw)
         repo.folder.entries[rel] = raw
+        _adopt_replaced_file(repo.folder, rel)
         found.append(rel)
     archived_by_stem: dict[str, list[str]] = {}
     for rel, raw in repo.folder.entries.items():
@@ -694,20 +767,22 @@ def accept_replacements(repo: Repository) -> list[str]:
         entry = repo.folder.entries.pop(old)
         _clear_archived(entry)
         repo.folder.entries[rel] = entry
+        _adopt_replaced_file(repo.folder, rel)
         found.append(rel)
         archived_by_stem[_slot_stem(rel)] = []
     return found
 
 
 def refresh_metadata(repo: Repository, rel: str) -> list[str]:
-    """Update size, sha256, and duration for one video. Titles and keys stay."""
+    """Update size, sha256, duration, and container_creation. Titles and keys stay.
+
+    The catalog is left dirty so Save can write media.yaml.
+    """
     if rel not in repo.folder.entries:
         raise RepositoryError(f"{rel} is not in media.yaml")
     if not (repo.path / rel).is_file():
         raise RepositoryError(f"{rel} is not in the folder")
-    notes = apply_meta(repo.folder, only=[rel], everything=True)
-    save_repository(repo)
-    return notes
+    return apply_meta(repo.folder, only=[rel], everything=True)
 
 
 def make_captions(repo: Repository, rel: str, *, force: bool = False) -> str:
@@ -786,7 +861,9 @@ def replace_archived(
     By default the live name keeps the archived stem and takes the
     replacement's extension. Pass dest_rel to keep the incoming file's
     own name instead. The source file is left where it is. Titles, keys,
-    and descriptions stay. Returns the live relative path of the new file.
+    and descriptions stay. Size, sha256, duration, added_at, and
+    container_creation are refreshed from the new file. Returns the live
+    relative path of the new file.
     """
     if _unsafe(rel):
         raise ArchiveError(f"{rel}: path leaves the folder")
@@ -823,6 +900,7 @@ def replace_archived(
         attached = entry_map(moved, dest_rel)
         _clear_archived(attached)
         repo.folder.entries[dest_rel] = attached
+        _adopt_replaced_file(repo.folder, dest_rel)
         save_repository(repo)
     except Exception:
         if dest.exists():
@@ -966,21 +1044,17 @@ def _status_label(
 
 def _add_one(folder: Folder, rel: str) -> str:
     path = folder.path / rel
-    seconds = probe_duration(path)
-    title = Path(rel).stem
-    if seconds is not None:
-        title = f"{title} ({title_clock(seconds)})"
-    entry: dict[str, Any] = {
-        "logical_key": logical_key_from_path(rel),
-        "title": title,
-        "size": path.stat().st_size,
-        "sha256": file_sha256(path),
-    }
-    if seconds is not None:
-        entry["duration"] = seconds
-        entry["duration_text"] = duration_text(seconds)
+    entry = new_entry(path, rel)
     folder.entries[rel] = entry
-    return f"add   {rel}  {entry['logical_key']}  {title}"
+    return f"add   {rel}  {entry['logical_key']}  {entry['title']}"
+
+
+def _adopt_replaced_file(folder: Folder, rel: str) -> None:
+    """Scan the new file and stamp added_at. Titles, keys, and descriptions stay."""
+    apply_meta(folder, only=[rel], everything=True)
+    entry = entry_map(folder.entries[rel], rel)
+    entry["added_at"] = today()
+    folder.entries[rel] = entry
 
 
 def _dump(folder: Folder) -> str:

@@ -62,11 +62,11 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv check` | Pre-upload look at the folder: videos missing from `media.yaml`, entries with no file, size mismatches, duplicate keys, files whose suffix says video but whose bytes are a JPEG or other non-video, and `.vtt` or `.srt` files whose first lines are not that caption format. A missing caption, a caption made for a different file size, or an AI draft older than the caption transcript, is reported and is not a failure. |
 | `tv check --hashes` | Also recompute sha256. Slow on a full lecture. |
 | `tv init` | Add an entry for every video the file does not already name. Dry run. |
-| `tv init --apply` | Write those entries. Existing titles and keys are left as they are. |
+| `tv init --apply` | Write those entries, including `added_at` for that day and `container_creation` from the MOV or MP4 file. Existing titles and keys are left as they are. |
 | `tv init --apply --hint 'SI 357, Django'` | Also set `course_hint`, which Whisper uses as its prompt. |
-| `tv meta` | Show a size or sha256 that differs from the file, a missing duration, and a blank logical_key. A matching size is not re-hashed. A duration that is already stored is left as it is. |
-| `tv meta --apply` | Write that metadata. Titles, tags, descriptions, and every other field stay put. A logical_key that is already set is not replaced. |
-| `tv meta --all --apply` | Re-hash every file and refresh duration. `--only` limits that to one video. |
+| `tv meta` | Show a size or sha256 that differs from the file, a missing duration or `container_creation`, and a blank logical_key. A matching size is not re-hashed. A duration or `container_creation` that is already stored is left as it is, unless the size changed. |
+| `tv meta --apply` | Write that metadata. Titles, tags, descriptions, and every other field stay put. A logical_key that is already set is not replaced. A size change also refreshes duration and `container_creation`, and sets `added_at` to today. |
+| `tv meta --all --apply` | Re-hash every file and refresh duration and `container_creation`. `--only` limits that to one video. `added_at` stays unless the size changed. |
 | `tv captions` | List videos that still need `captions/<same-path>.vtt`, and videos whose file size no longer matches `caption_media_size`. |
 | `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper` on the entry. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |

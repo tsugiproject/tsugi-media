@@ -46,7 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--apply", action="store_true", help="Write media.yaml. The default is a dry run.")
     init.add_argument("--hint", default=None, help="Set course_hint, passed to Whisper as prompt context.")
 
-    meta = sub.add_parser("meta", help="Refresh size, sha256, duration, and a blank logical_key")
+    meta = sub.add_parser(
+        "meta",
+        help="Refresh size, sha256, duration, container_creation, added_at, and a blank logical_key",
+    )
     _folder_arg(meta)
     meta.add_argument("--apply", action="store_true", help="Write media.yaml. The default is a dry run.")
     meta.add_argument("--all", action="store_true", help="Re-hash every file, even when the size matches.")

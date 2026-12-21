@@ -93,6 +93,8 @@ class MainWindow(QMainWindow):
         self._job: _Job | None = None
         self._progress: QProgressDialog | None = None
         self._validate_result: tuple[list[str], list[str], list[str]] | None = None
+        self._open_result: tuple[Repository, list[MediaItem], bool] | None = None
+        self._opening = False
         self._help: ManualDialog | None = None
         self._filling = False
         self._expanded: set[str] = set()
@@ -356,23 +358,41 @@ class MainWindow(QMainWindow):
             self.open_path(Path(chosen))
 
     def open_path(self, path: Path, *, remember: bool = True) -> None:
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
         if not self._confirm_discard():
             return
-        try:
-            repo = open_repository(path)
-        except RepositoryError as exc:
-            QMessageBox.warning(self, "Cannot open repository", str(exc))
-            return
-        self._set_repo(repo, remember=remember)
+        self._opening = True
+        self._open_result = None
 
-    def _set_repo(self, repo: Repository, *, remember: bool) -> None:
+        def work() -> str:
+            repo = open_repository(path)
+            rows = inventory(repo)
+            self._open_result = (repo, rows, remember)
+            return f"Opened {repo.path}"
+
+        self.statusBar().showMessage("Loading…")
+        self._start_job("Loading…", work)
+
+    def _set_repo(
+        self,
+        repo: Repository,
+        *,
+        remember: bool,
+        rows: list[MediaItem] | None = None,
+    ) -> None:
         self.repo = repo
         self.search.clear()
         self.filter.setCurrentIndex(0)
         self._expanded = set()
         self._expansion_known = False
         self.editor.show_repository(repo)
-        self.reload_table(expand_all=True)
+        if rows is None:
+            self.reload_table(expand_all=True)
+        else:
+            self.rows = rows
+            self._fill_tree(self._visible_rows(), expand_all=True)
         if remember:
             self._remember(repo.path)
         self._update_chrome()
@@ -442,7 +462,8 @@ class MainWindow(QMainWindow):
         self._update_chrome()
         if replaced:
             self.statusBar().showMessage(
-                f"Found {len(replaced)} replacement video{'s' if len(replaced) != 1 else ''}. Save to update media.yaml."
+                f"Found {len(replaced)} replacement video{'s' if len(replaced) != 1 else ''}. "
+                "Metadata refreshed. Save to update media.yaml."
             )
         else:
             self.statusBar().showMessage("Refreshed from disk")
@@ -607,6 +628,7 @@ class MainWindow(QMainWindow):
                 "Replace video",
                 f"Copy {source.name} into this collection as {dest_name}?\n\n"
                 "The media.yaml entry stays: title, logical key, and description are kept. "
+                "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
                 "The source file is left where it is.",
             ):
                 return
@@ -617,7 +639,9 @@ class MainWindow(QMainWindow):
             return
         self.reload_table(select=[dest_rel], reveal=False)
         self._update_chrome()
-        self.statusBar().showMessage(f"Replaced {item.rel} with {dest_rel}. Saved media.yaml.")
+        self.statusBar().showMessage(
+            f"Replaced {item.rel} with {dest_rel}. Metadata refreshed. Saved media.yaml."
+        )
 
     def refresh_selected_metadata(self) -> None:
         item = self._selected_live_item("Select a video to refresh metadata")
@@ -630,7 +654,9 @@ class MainWindow(QMainWindow):
             assert self.repo is not None
             notes = refresh_metadata(self.repo, rel)
             detail = notes[0] if notes else f"ok    {rel}"
-            return f"{detail}. Saved media.yaml."
+            if is_dirty(self.repo):
+                return f"{detail}. Save to write media.yaml."
+            return detail
 
         self._start_job(f"Refreshing metadata for {rel}…", work)
 
@@ -987,7 +1013,7 @@ class MainWindow(QMainWindow):
     def _editor_changed(self) -> None:
         if self.repo is None:
             return
-        self.rows = inventory(self.repo)
+        self.rows = inventory(self.repo, probe=False, previous=self.rows)
         self._refresh_visible_cells()
         self._update_chrome()
 
@@ -1149,6 +1175,7 @@ class MainWindow(QMainWindow):
         )
         box.setInformativeText(
             "The media.yaml entry stays: title, logical key, and description are kept. "
+            "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
             "The source file is left where it is."
         )
         former_button = box.addButton(f"Use {former}", QMessageBox.AcceptRole)
@@ -1258,6 +1285,15 @@ class MainWindow(QMainWindow):
         if self._progress is not None:
             self._progress.close()
             self._progress = None
+        if self._opening:
+            self._opening = False
+            opened = self._open_result
+            self._open_result = None
+            self._clear_job()
+            if opened is not None:
+                repo, rows, remember = opened
+                self._set_repo(repo, remember=remember, rows=rows)
+            return
         selected = self._selected_rels()
         self.reload_table(select=selected[:1], reveal=False)
         item = self._current_item()
@@ -1271,9 +1307,13 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _job_failed(self, message: str) -> None:
+        opening = self._opening
+        self._opening = False
+        self._open_result = None
         self._validate_result = None
         self._clear_job()
-        QMessageBox.warning(self, "Could not finish", message)
+        title = "Cannot open repository" if opening else "Could not finish"
+        QMessageBox.warning(self, title, message)
         self._update_chrome()
 
     def _clear_job(self) -> None:

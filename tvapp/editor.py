@@ -30,8 +30,8 @@ from tvutil.repository import (
     Repository,
     archive_root,
     transcript_path,
-    collection_keys,
     collection_values,
+    visible_collection_keys,
     entry_values,
     extra_entry_fields,
     media_env_text,
@@ -61,6 +61,9 @@ ITEM_LEAD_FIELDS = (
 )
 ITEM_META_FIELDS = (
     "logical_key",
+    "youtube_id",
+    "added_at",
+    "container_creation",
     "caption_at",
     "caption_by",
     "ai_caption_sha256",
@@ -68,6 +71,7 @@ ITEM_META_FIELDS = (
     "duration",
     "caption_media_size",
     "sha256",
+    "md5",
     "duration_text",
 )
 COMPUTED_ENTRY_FIELDS = (
@@ -433,7 +437,7 @@ class DetailsEditor(QWidget):
         if self._repo is None:
             return
         values = collection_values(self._repo)
-        for key in collection_keys(self._repo):
+        for key in visible_collection_keys(self._repo):
             if key in LONG_COLLECTION_FIELDS:
                 widget: QLineEdit | QPlainTextEdit = FitPlainTextEdit()
                 widget.textChanged.connect(self._collection_changed)

@@ -212,14 +212,18 @@ def _order_document(doc: Doc) -> Doc:
 
 _ENTRY_FIRST = (
     "logical_key",
+    "youtube_id",
     "title",
     "title_ai",
     "tags",
     "tags_ai",
     "size",
     "sha256",
+    "md5",
     "duration",
     "duration_text",
+    "added_at",
+    "container_creation",
     "caption_media_size",
     "caption_at",
     "caption_by",
