@@ -109,6 +109,8 @@ class MainWindow(QMainWindow):
         self._opening = False
         self._job_select: list[str] | None = None
         self._job_fail_title: str | None = None
+        self._job_rows: list[MediaItem] | None = None
+        self._job_collection: Collection | None = None
         self._help: ManualDialog | None = None
         self._filling = False
         self._expanded: set[str] = set()
@@ -433,7 +435,7 @@ class MainWindow(QMainWindow):
             return f"Opened {collection.path}"
 
         self.statusBar().showMessage("Loading…")
-        self._start_job("Loading…", work)
+        self._start_job("Loading…", work, scan=False)
 
     def _set_collection(
         self,
@@ -501,32 +503,43 @@ class MainWindow(QMainWindow):
             "Discard unsaved changes and reload media.yaml?",
         ):
             return
-        try:
-            self.collection = reload_collection(self.collection)
-        except CollectionError as exc:
-            QMessageBox.warning(self, "Cannot revert", str(exc))
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
             return
+        collection = self.collection
         selected = self._selected_rels()
-        self.editor.set_collection(self.collection)
-        self.reload_table(select=selected[:1])
-        self._update_chrome()
-        self.statusBar().showMessage("Reverted")
+
+        def work() -> str:
+            self._job_collection = reload_collection(collection)
+            return "Reverted"
+
+        self._job_select = selected[:1]
+        self._job_fail_title = "Cannot revert"
+        self.statusBar().showMessage("Reverting…")
+        self._start_job("Reverting…", work)
 
     def refresh(self) -> None:
         if self.collection is None:
             return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
         self.editor.apply_pending()
+        collection = self.collection
         selected = self._selected_rels()
-        replaced = accept_replacements(self.collection)
-        self.reload_table(select=selected[:1], reveal=False)
-        self._update_chrome()
-        if replaced:
-            self.statusBar().showMessage(
-                f"Found {len(replaced)} replacement video{'s' if len(replaced) != 1 else ''}. "
-                "Metadata refreshed. Save to update media.yaml."
-            )
-        else:
-            self.statusBar().showMessage("Refreshed from disk")
+
+        def work() -> str:
+            replaced = accept_replacements(collection)
+            if replaced:
+                return (
+                    f"Found {len(replaced)} replacement video{'s' if len(replaced) != 1 else ''}. "
+                    "Metadata refreshed. Save to update media.yaml."
+                )
+            return "Refreshed from disk"
+
+        self._job_select = selected[:1]
+        self.statusBar().showMessage("Refreshing…")
+        self._start_job("Refreshing…", work)
 
     def validate(self) -> None:
         if self.collection is None:
@@ -573,6 +586,9 @@ class MainWindow(QMainWindow):
     def add_selected(self) -> None:
         if self.collection is None:
             return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
         rels = [rel for rel in self._selected_rels() if rel not in self.collection.folder.entries]
         if not rels:
             self.statusBar().showMessage("Select a video that is not in media.yaml")
@@ -581,6 +597,9 @@ class MainWindow(QMainWindow):
 
     def add_all_discovered(self) -> None:
         if self.collection is None:
+            return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
             return
         rels = discovered_files(self.collection)
         if not rels:
@@ -591,12 +610,16 @@ class MainWindow(QMainWindow):
     def _add(self, rels: list[str]) -> None:
         assert self.collection is not None
         self.editor.apply_pending()
-        notes = add_discovered(self.collection, rels)
-        self.editor.set_collection(self.collection)
-        self.reload_table(select=rels[:1])
-        self._update_chrome()
-        added = sum(1 for line in notes if line.startswith("add "))
-        self.statusBar().showMessage(f"Added {added} to the manifest. Save to write media.yaml.")
+        collection = self.collection
+
+        def work() -> str:
+            notes = add_discovered(collection, rels)
+            added = sum(1 for line in notes if line.startswith("add "))
+            return f"Added {added} to the manifest. Save to write media.yaml."
+
+        self._job_select = rels[:1]
+        self.statusBar().showMessage("Adding to manifest…")
+        self._start_job("Adding to manifest…", work)
 
     def add_folder_selected(self) -> None:
         if self.collection is None:
@@ -616,9 +639,9 @@ class MainWindow(QMainWindow):
         except (ArchiveError, OSError) as exc:
             QMessageBox.warning(self, "Cannot add folder", str(exc))
             return
-        self.reload_table(select=[folder], reveal=True)
-        self._update_chrome()
-        self.statusBar().showMessage(f"Added folder {folder}")
+        self._job_select = [folder]
+        self.statusBar().showMessage("Scanning…")
+        self._start_job("Scanning…", lambda: f"Added folder {folder}")
 
     def add_file_selected(self) -> None:
         if self.collection is None:
@@ -1511,12 +1534,13 @@ class MainWindow(QMainWindow):
                 f"{missing} missing files, {new} not in manifest, {state}"
             )
         has_collection = self.collection is not None
-        self.act_save.setEnabled(dirty)
-        self.act_revert.setEnabled(dirty)
+        busy = self._job is not None
+        self.act_save.setEnabled(dirty and not busy)
+        self.act_revert.setEnabled(dirty and not busy)
         self.act_revert.setVisible(dirty)
-        self.act_refresh.setEnabled(has_collection)
-        self.act_validate.setEnabled(has_collection and self._job is None)
-        self.act_add_all.setEnabled(has_collection)
+        self.act_refresh.setEnabled(has_collection and not busy)
+        self.act_validate.setEnabled(has_collection and not busy)
+        self.act_add_all.setEnabled(has_collection and not busy)
         self._update_archive_actions()
         self.act_play.setEnabled(has_collection)
         self.act_caption.setEnabled(has_collection)
@@ -1538,15 +1562,24 @@ class MainWindow(QMainWindow):
             return None
         return item
 
-    def _start_job(self, label: str, work) -> None:
+    def _start_job(self, label: str, work, *, scan: bool = True) -> None:
         if self._job is not None:
             return
+        self._job_rows = None
+
+        def run() -> str:
+            message = str(work())
+            collection = self._job_collection if self._job_collection is not None else self.collection
+            if scan and collection is not None:
+                self._job_rows = inventory(collection)
+            return message
+
         self._progress = QProgressDialog(label, None, 0, 0, self)
         self._progress.setWindowTitle("Tsugi Media")
         self._progress.setCancelButton(None)
         self._progress.setMinimumDuration(0)
         self._progress.show()
-        job = _Job(work, self)
+        job = _Job(run, self)
         self._job = job
         job.finished_ok.connect(self._job_finished)
         job.failed.connect(self._job_failed)
@@ -1569,7 +1602,17 @@ class MainWindow(QMainWindow):
         selected = self._job_select or self._selected_rels()[:1]
         self._job_select = None
         self._job_fail_title = None
-        self.reload_table(select=selected, reveal=False)
+        if self._job_collection is not None:
+            self.collection = self._job_collection
+            self._job_collection = None
+            self.editor.set_collection(self.collection)
+        rows = self._job_rows
+        self._job_rows = None
+        if rows is None:
+            self.reload_table(select=selected, reveal=False)
+        else:
+            self.rows = rows
+            self._fill_tree(self._visible_rows(), select=selected, reveal=False)
         item = self._current_item()
         if item is not None:
             self.editor.show_item(item.rel, item.findings, apply=False)
@@ -1588,6 +1631,8 @@ class MainWindow(QMainWindow):
         self._validate_result = None
         self._job_select = None
         self._job_fail_title = None
+        self._job_rows = None
+        self._job_collection = None
         self._clear_job()
         title = "Cannot open collection" if opening else (fail_title or "Could not finish")
         QMessageBox.warning(self, title, message)
@@ -1602,7 +1647,7 @@ class MainWindow(QMainWindow):
             self._job = None
 
     def _can_add_to_manifest(self) -> bool:
-        if self.collection is None:
+        if self.collection is None or self._job is not None:
             return False
         current = self.tree.currentItem()
         if current is None or current.data(0, ROLE_KIND) == KIND_COLLECTION:

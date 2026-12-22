@@ -193,6 +193,48 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(entry["added_at"], "2026-12-01")
             self.assertEqual(entry["title"], "Clip")
 
+    def test_meta_says_missing_container_creation_is_not_essential(self) -> None:
+        ffmpeg = subprocess.run(["ffmpeg", "-version"], capture_output=True)
+        if ffmpeg.returncode != 0:
+            self.skipTest("ffmpeg is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "clip.mp4"
+            made = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=160x120:d=1",
+                    "-c:v",
+                    "libx264",
+                    str(clip),
+                ],
+                capture_output=True,
+            )
+            self.assertEqual(made.returncode, 0, made.stderr.decode())
+            digest = file_sha256(clip)
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  clip.mp4:\n"
+                "    logical_key: clip\n"
+                "    title: Clip\n"
+                f"    size: {clip.stat().st_size}\n"
+                f"    sha256: {digest}\n"
+                "    duration: 1\n"
+                "    duration_text: '00:01'\n",
+                encoding="utf-8",
+            )
+            notes = apply_meta(open_folder(folder), only=[], everything=False)
+            self.assertTrue(
+                any("Could not read container creation time; not essential" in line for line in notes)
+            )
+            self.assertNotIn("container_creation", open_folder(folder).entries["clip.mp4"])
+
     def test_meta_fills_key_and_hash_without_dropping_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

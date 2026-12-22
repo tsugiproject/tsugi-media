@@ -626,7 +626,7 @@ def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str
                     reasons.append(f"duration {entry['duration_text']}")
             if everything or size_differs or not have_container:
                 if created is None:
-                    reasons.append("container_creation unread")
+                    reasons.append("Could not read container creation time; not essential")
                 else:
                     entry["container_creation"] = created
                     reasons.append("container_creation")

@@ -607,6 +607,69 @@ class OpenProgressTests(unittest.TestCase):
             window.close()
 
 
+class RefreshProgressTests(unittest.TestCase):
+    def test_refresh_shows_refreshing_then_the_inventory(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window.refresh()
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Refreshing…")
+            self.assertEqual(window.statusBar().currentMessage(), "Refreshing…")
+            _wait_for_job(window, app)
+            self.assertIsNone(window._job)
+            self.assertIsNone(window._progress)
+            self.assertTrue(any(row.rel == "week/intro.m4v" for row in window.rows))
+            self.assertEqual(window.statusBar().currentMessage(), "Refreshed from disk")
+            window.close()
+
+    def test_revert_and_add_to_manifest_show_progress(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+        from tvutil.collection import set_entry_field
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            (folder / "new-clip.m4v").write_bytes(b"new")
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("new-clip.m4v")
+            window.add_selected()
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Adding to manifest…")
+            _wait_for_job(window, app)
+            self.assertIn("new-clip.m4v", window.collection.folder.entries)
+            set_entry_field(window.collection, "week/intro.m4v", "title", "Changed")
+            window._update_chrome()
+            with patch.object(window, "_ask", return_value=True):
+                window.revert()
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Reverting…")
+            _wait_for_job(window, app)
+            self.assertEqual(window.collection.folder.entries["week/intro.m4v"]["title"], "Intro")
+            window.close()
+
+
 class ValidateProgressTests(unittest.TestCase):
     def test_validate_shows_started_then_the_result(self) -> None:
         from PySide6.QtWidgets import QApplication, QMessageBox
@@ -666,6 +729,9 @@ class FolderFileActionTests(unittest.TestCase):
             self.assertFalse(window.editor._add_folder_button.isHidden())
             with patch("tvapp.window.QInputDialog.getText", return_value=("week2", True)):
                 window.editor._add_folder_button.click()
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Scanning…")
+            _wait_for_job(window, app)
             self.assertTrue((folder / "week2").is_dir())
             found = []
 
