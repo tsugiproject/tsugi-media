@@ -12,7 +12,14 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from tvapp.app import start_folder
-from tvapp.macos import APP_NAME, macos_bundle_name, name_macos_application
+from tvapp.icon import application_icon, icon_dock_png, icon_icns, icon_png
+from tvapp.macos import (
+    APP_NAME,
+    ensure_macos_launcher,
+    macos_bundle_name,
+    name_macos_application,
+    set_macos_dock_icon,
+)
 from tvapp.manual import about_text, manual_text
 from tvutil.cli import command_help, help_text
 from tests.test_repository import _write_sample
@@ -113,6 +120,41 @@ class ManualTests(unittest.TestCase):
             self.skipTest("macOS application menu")
         self.assertTrue(name_macos_application(APP_NAME))
         self.assertEqual(macos_bundle_name(), "Tsugi Media")
+
+    def test_macos_launcher_bundle_is_named_tsugi_media(self) -> None:
+        if os.uname().sysname != "Darwin":
+            self.skipTest("macOS launcher bundle")
+        with tempfile.TemporaryDirectory() as tmp:
+            executable = ensure_macos_launcher(Path(tmp))
+            self.assertIsNotNone(executable)
+            assert executable is not None
+            self.assertTrue(executable.is_file())
+            plist = executable.parents[1] / "Info.plist"
+            text = plist.read_text(encoding="utf-8")
+            self.assertIn("<string>Tsugi Media</string>", text)
+            self.assertIn("<string>org.tsugi.media</string>", text)
+            self.assertTrue((executable.parents[1] / "Resources" / "tsugi-media.icns").is_file())
+
+    def test_application_icon_is_the_tsugi_mark(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        self.assertTrue(icon_png().is_file())
+        self.assertTrue(icon_dock_png().is_file())
+        self.assertTrue(icon_icns().is_file())
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        icon = application_icon()
+        self.assertFalse(icon.isNull())
+        self.assertFalse(icon.pixmap(64, 64).isNull())
+        from PySide6.QtGui import QImage
+
+        dock = QImage(str(icon_dock_png()))
+        self.assertEqual((dock.width(), dock.height()), (1024, 1024))
+        self.assertEqual(dock.pixelColor(0, 0).alpha(), 0)
+        self.assertGreater(dock.pixelColor(512, 512).alpha(), 0)
+        if os.uname().sysname == "Darwin":
+            self.assertTrue(set_macos_dock_icon(str(icon_dock_png())))
 
 
 class StatusColorTests(unittest.TestCase):

@@ -23,7 +23,7 @@ source ./media.env
 tv
 ```
 
-`tv-media` still opens the same window. On macOS the menu bar names the running app Tsugi Media, including About Tsugi Media.
+`tv-media` still opens the same window. On macOS the menu bar and Dock name the running app Tsugi Media, including About Tsugi Media. The window and Dock use the Tsugi Video icon. The Dock image sits in the same macOS padding as the other app icons.
 
 From this repo:
 
@@ -102,10 +102,16 @@ The packaged `.app` should run without a separate Python or Qt install.
 .venv/bin/pyside6-deploy main.py --name "Tsugi Media" --extra-ignore-dirs=.venv,qa-results,tests,docs,tvapp/examples
 ```
 
-Include the theme stylesheets in the Nuitka build:
+In `pysidedeploy.spec`, set the application icon to the Tsugi mark:
 
 ```
---include-package=tvapp.qt_bootstrap --include-package-data=tvapp.qt_bootstrap
+icon = tvapp/icons/tsugi-media.icns
+```
+
+Include the theme stylesheets and the icon files in the Nuitka build:
+
+```
+--include-package=tvapp.qt_bootstrap --include-package-data=tvapp.qt_bootstrap --include-package-data=tvapp
 ```
 
 `pyside6-deploy` installs Nuitka into the virtual environment, writes `pysidedeploy.spec` on the first run, and produces a standalone `Tsugi Media.app`. Later builds:

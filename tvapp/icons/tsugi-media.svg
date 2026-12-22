@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="256" height="256">
+<title>Tsugi Video</title>
+<rect width="16" height="16" rx="2.4" fill="#002e79"/>
+<path fill="white" d="M1 2H15V5H7V14H4V5H1Z"/>
+<path fill="#ffcb05" d="M8 6L14.6 10 8 14Z"/>
+</svg>
