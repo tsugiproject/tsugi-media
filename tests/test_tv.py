@@ -762,6 +762,22 @@ class CliTests(unittest.TestCase):
             self.assertIn("Nothing to change.", result.stdout)
             self.assertEqual(yaml_path.read_text(encoding="utf-8"), before)
 
+    def test_new_creates_a_collection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "pyfree-media"
+            created = subprocess.run([str(TV), "new", str(folder)], capture_output=True, text=True)
+            self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
+            self.assertIn("Wrote media.env", created.stdout)
+            self.assertIn("Wrote media.yaml", created.stdout)
+            self.assertIn("source ./media.env", created.stdout)
+            self.assertTrue((folder / "media.env").is_file())
+            self.assertTrue((folder / "media.yaml").is_file())
+            again = subprocess.run([str(TV), "new", str(folder)], capture_output=True, text=True)
+            self.assertEqual(again.returncode, 1, again.stdout + again.stderr)
+            self.assertIn("already has media.env", again.stderr)
+            help_text = subprocess.run([str(TV), "help"], capture_output=True, text=True)
+            self.assertIn("new", help_text.stdout)
+
     def test_check_real_folder(self) -> None:
         result = subprocess.run([str(TV), "check", str(SAMPLE.parent)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -22,8 +22,8 @@ from tvapp.macos import (
 )
 from tvapp.manual import about_text, manual_text
 from tvutil.cli import command_help, help_text
-from tests.test_repository import _write_sample
-from tvutil.repository import archive_item, open_repository, set_media_archive
+from tests.test_collection import _write_sample
+from tvutil.collection import archive_item, open_collection, set_media_archive
 
 
 def _wait_for_job(window, app, timeout: float = 5.0) -> None:
@@ -46,7 +46,7 @@ class StartFolderTests(unittest.TestCase):
         with patch.dict(os.environ, {"MEDIA_ROOT": "/tmp/pyfree-media"}):
             self.assertEqual(start_folder([]), Path("/tmp/pyfree-media"))
 
-    def test_missing_media_root_leaves_the_last_repository(self) -> None:
+    def test_missing_media_root_leaves_the_last_collection(self) -> None:
         env = {key: value for key, value in os.environ.items() if key != "MEDIA_ROOT"}
         with patch.dict(os.environ, env, clear=True):
             self.assertIsNone(start_folder([]))
@@ -65,7 +65,7 @@ class ManualTests(unittest.TestCase):
         self.assertIn("clicking Help", text)
         commands = command_help()
         self.assertTrue(text.endswith(commands))
-        for name in ("check", "init", "meta", "captions", "describe", "all", "qa", "help"):
+        for name in ("new", "check", "init", "meta", "captions", "describe", "all", "qa", "help"):
             self.assertIn(name, commands)
         self.assertIn("positional arguments:", help_text())
         self.assertNotIn("\x1b", text)
@@ -163,7 +163,7 @@ class StatusColorTests(unittest.TestCase):
 
         from tvapp.qt_bootstrap import apply_theme, theme_colors
         from tvapp.window import _paint_file
-        from tvutil.repository import MediaItem
+        from tvutil.collection import MediaItem
 
         app = QApplication.instance()
         if app is None:
@@ -263,10 +263,10 @@ class ReplaceNameTests(unittest.TestCase):
             folder.mkdir()
             _write_sample(folder)
             incoming.write_bytes(b"replacement mov")
-            repo = open_repository(folder)
-            set_media_archive(repo, str(archive))
+            collection = open_collection(folder)
+            set_media_archive(collection, str(archive))
             archive.mkdir()
-            archive_item(repo, "week/intro.m4v", when=date(2026, 12, 19))
+            archive_item(collection, "week/intro.m4v", when=date(2026, 12, 19))
             window = MainWindow()
             window.open_path(folder, remember=False)
             _wait_for_job(window, app)
@@ -288,7 +288,7 @@ class ReplaceNameTests(unittest.TestCase):
             _wait_for_job(window, app)
             self.assertIsNone(window._progress)
             self.assertEqual((folder / "week" / "lecture.mov").read_bytes(), b"replacement mov")
-            saved = open_repository(folder)
+            saved = open_collection(folder)
             self.assertIn("week/lecture.mov", saved.folder.entries)
             self.assertEqual(saved.folder.entries["week/lecture.mov"]["title"], "Intro")
             self.assertEqual(saved.folder.entries["week/lecture.mov"]["size"], len(b"replacement mov"))
@@ -337,7 +337,7 @@ class ReplaceNameTests(unittest.TestCase):
             _wait_for_job(window, app)
             self.assertIsNone(window._progress)
             self.assertEqual((folder / "missing.mov").read_bytes(), b"found the file")
-            saved = open_repository(folder)
+            saved = open_collection(folder)
             self.assertEqual(saved.folder.entries["missing.mov"]["title"], "Gone")
             self.assertEqual(saved.folder.entries["missing.mov"]["logical_key"], "missing")
             self.assertEqual(saved.folder.entries["missing.mov"]["size"], len(b"found the file"))
@@ -375,9 +375,9 @@ class ReplaceNameTests(unittest.TestCase):
             self.assertEqual(window.editor._replace_button.text(), "Add Video…")
             self.assertFalse(window.editor._replace_button.isHidden())
             self.assertTrue(window.act_replace.isEnabled())
-            repo = open_repository(folder)
-            set_media_archive(repo, str(archive))
-            window.repo.archive_value = str(archive)
+            collection = open_collection(folder)
+            set_media_archive(collection, str(archive))
+            window.collection.archive_value = str(archive)
             window._select_rel("missing.m4v")
             window._select_rel("week/intro.m4v")
             app.processEvents()
@@ -390,7 +390,7 @@ class ReplaceNameTests(unittest.TestCase):
             self.assertFalse(window.editor._archive_button.isHidden())
             self.assertTrue(window.act_archive.isVisible())
             self.assertTrue(window.act_archive.isEnabled())
-            archive_item(window.repo, "week/intro.m4v", when=date(2026, 12, 19))
+            archive_item(window.collection, "week/intro.m4v", when=date(2026, 12, 19))
             window.reload_table(select=["week/intro.m4v"], reveal=False)
             window._select_rel("week/intro.m4v")
             app.processEvents()
@@ -430,7 +430,7 @@ class ReplaceNameTests(unittest.TestCase):
             self.assertIsNone(window._progress)
             self.assertEqual((folder / "week" / "intro.mov").read_bytes(), b"replacement mov")
             self.assertFalse((folder / "week" / "intro.m4v").exists())
-            saved = open_repository(folder)
+            saved = open_collection(folder)
             self.assertEqual(saved.folder.entries["week/intro.mov"]["title"], "Intro")
             window.close()
 
@@ -496,10 +496,10 @@ class MetadataSaveTests(unittest.TestCase):
             _wait_for_job(window, app)
             app.processEvents()
             self.assertTrue(window.act_save.isEnabled())
-            self.assertEqual(open_repository(folder).folder.entries["week/intro.m4v"]["sha256"], "abc")
+            self.assertEqual(open_collection(folder).folder.entries["week/intro.m4v"]["sha256"], "abc")
             window.save()
             self.assertFalse(window.act_save.isEnabled())
-            self.assertNotEqual(open_repository(folder).folder.entries["week/intro.m4v"]["sha256"], "abc")
+            self.assertNotEqual(open_collection(folder).folder.entries["week/intro.m4v"]["sha256"], "abc")
             window.close()
 
     def test_editing_a_title_updates_the_tree_without_reprobing(self) -> None:
@@ -538,7 +538,7 @@ class MetadataSaveTests(unittest.TestCase):
             self.assertEqual(titles, ["Renamed"])
             window.save()
             self.assertEqual(
-                open_repository(folder).folder.entries["week/intro.m4v"]["title"],
+                open_collection(folder).folder.entries["week/intro.m4v"]["title"],
                 "Renamed",
             )
             window.close()
@@ -572,7 +572,7 @@ class MetadataSaveTests(unittest.TestCase):
             app.processEvents()
             self.assertTrue(window.act_save.isEnabled())
             window.save()
-            saved = open_repository(folder).folder.entries["week/intro.m4v"]
+            saved = open_collection(folder).folder.entries["week/intro.m4v"]
             self.assertEqual(saved["added_at"], "2026-12-01")
             self.assertEqual(saved["youtube_id"], "abc123")
             window.close()
@@ -600,8 +600,8 @@ class OpenProgressTests(unittest.TestCase):
             _wait_for_job(window, app)
             self.assertIsNone(window._job)
             self.assertIsNone(window._progress)
-            self.assertIsNotNone(window.repo)
-            self.assertEqual(window.repo.path, folder.resolve())
+            self.assertIsNotNone(window.collection)
+            self.assertEqual(window.collection.path, folder.resolve())
             self.assertTrue(any(row.rel == "week/intro.m4v" for row in window.rows))
             self.assertEqual(window.statusBar().currentMessage(), f"Opened {folder.resolve()}")
             window.close()
@@ -695,5 +695,28 @@ class FolderFileActionTests(unittest.TestCase):
                 window.delete_file_selected()
             _wait_for_job(window, app)
             self.assertFalse((folder / "week" / "intro.m4v").exists())
-            self.assertNotIn("week/intro.m4v", open_repository(folder).folder.entries)
+            self.assertNotIn("week/intro.m4v", open_collection(folder).folder.entries)
+            window.close()
+
+    def test_new_collection_opens_the_created_folder(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "pyfree-media"
+            window = MainWindow()
+            window.show()
+            window.create_collection_at(folder)
+            _wait_for_job(window, app)
+            self.assertIsNotNone(window.collection)
+            self.assertEqual(window.collection.path, folder.resolve())
+            self.assertTrue((folder / "media.env").is_file())
+            self.assertTrue((folder / "media.yaml").is_file())
+            self.assertEqual(window.statusBar().currentMessage(), f"Opened {folder.resolve()}")
             window.close()

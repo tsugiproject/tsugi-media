@@ -51,7 +51,7 @@ tv meta
 tv-media
 ```
 
-Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`. [docs/folders.md](docs/folders.md) shows the folders to make and a starter `media.env`.
+`tv new /path/to/pyfree-media` writes that file for a new collection, along with a starter `media.yaml`. File → New Collection in `tv-media` does the same. `course_hint` stays in `media.yaml`. [docs/folders.md](docs/folders.md) is the walkthrough.
 
 ## Commands
 
@@ -59,6 +59,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 
 | Command | What it does |
 | --- | --- |
+| `tv new PATH` | Create a collection folder, write `media.env` and a starter `media.yaml`. Refuses a folder that already has `media.env`. |
 | `tv check` | Pre-upload look at the folder: videos missing from `media.yaml`, entries with no file, size mismatches, duplicate keys, files whose suffix says video but whose bytes are a JPEG or other non-video, and `.vtt` or `.srt` files whose first lines are not that caption format. A missing caption, a caption made for a different file size, or an AI draft older than the caption transcript, is reported and is not a failure. |
 | `tv check --hashes` | Also recompute sha256. Slow on a full lecture. |
 | `tv init` | Add an entry for every video the file does not already name. Dry run. |

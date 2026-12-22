@@ -20,6 +20,7 @@ from tvutil.catalog import (
     save,
     videos_in,
 )
+from tvutil.collection import CollectionError, bootstrap_collection
 from tvutil.yamlio import YamlError
 
 ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
@@ -36,6 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    new = sub.add_parser("new", help="Create a collection folder with media.env and media.yaml")
+    new.add_argument("path", help="Folder to create, or an existing folder that has no media.env yet")
 
     check = sub.add_parser("check", help="Look for catalog and media problems before upload")
     _folder_arg(check)
@@ -171,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         from tvutil.qa import main as qa_main
 
         return qa_main(args)
+    if args.cmd == "new":
+        return _new_collection(args.path)
     try:
         folder = open_folder(_collection(args.folder))
     except YamlError as exc:
@@ -249,6 +255,26 @@ def _positive_float(value: str) -> float:
     if number <= 0:
         raise argparse.ArgumentTypeError("must be greater than 0")
     return number
+
+
+def _new_collection(path: str) -> int:
+    target = Path(path).expanduser()
+    yaml_existed = (target / "media.yaml").is_file()
+    try:
+        root = bootstrap_collection(target)
+    except CollectionError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(root)
+    print("Wrote media.env")
+    if yaml_existed:
+        print("Kept existing media.yaml")
+    else:
+        print("Wrote media.yaml")
+    print("Next: source ./media.env")
+    print("Then: tv-media")
+    print("Or drop videos in and run tv init --apply")
+    return 0
 
 
 def _folder_arg(parser: argparse.ArgumentParser) -> None:

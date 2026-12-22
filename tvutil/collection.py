@@ -81,12 +81,12 @@ ENTRY_KNOWN_FIELDS = ENTRY_TEXT_FIELDS + ENTRY_INT_FIELDS + ENTRY_BLOCK_FIELDS +
 )
 
 
-class RepositoryError(ValueError):
+class CollectionError(ValueError):
     """The selected path cannot be opened as a media collection."""
 
 
 class ManifestConflict(RuntimeError):
-    """media.yaml changed on disk after this repository was loaded."""
+    """media.yaml changed on disk after this collection was loaded."""
 
 
 class ManifestInvalid(ValueError):
@@ -131,7 +131,7 @@ class ArchiveMove:
 
 
 @dataclass
-class Repository:
+class Collection:
     folder: Folder
     saved_text: str
     disk_digest: str | None
@@ -152,7 +152,7 @@ class Repository:
         return self.path.name
 
 
-def find_repository(path: Path) -> Path:
+def find_collection(path: Path) -> Path:
     """Return the collection folder for a selected path.
 
     media.yaml lives at the collection root. A selected subfolder walks up
@@ -163,9 +163,9 @@ def find_repository(path: Path) -> Path:
     if path.is_file():
         path = path.parent
     if not path.exists():
-        raise RepositoryError(f"Not found: {path}")
+        raise CollectionError(f"Not found: {path}")
     if not path.is_dir():
-        raise RepositoryError(f"Not a folder: {path}")
+        raise CollectionError(f"Not a folder: {path}")
     current = path.resolve()
     if (current / "media.yaml").is_file():
         return current
@@ -180,28 +180,28 @@ def find_repository(path: Path) -> Path:
     return current
 
 
-def open_repository(path: Path) -> Repository:
+def open_collection(path: Path) -> Collection:
     """Load a collection. Does not create media.yaml."""
-    root = find_repository(path)
+    root = find_collection(path)
     folder = Folder(path=root)
     yaml_path = folder.yaml_path
     if yaml_path.is_file():
         try:
             folder.preamble, folder.doc = load_file(yaml_path)
         except YamlError as exc:
-            raise RepositoryError(f"media.yaml: {exc}") from exc
+            raise CollectionError(f"media.yaml: {exc}") from exc
         folder.exists = True
         if "entries" not in folder.doc or folder.doc["entries"] is None:
             folder.doc["entries"] = {}
         if not isinstance(folder.doc["entries"], dict):
-            raise RepositoryError("media.yaml: entries must be a mapping")
+            raise CollectionError("media.yaml: entries must be a mapping")
         drop_legacy_fields(folder)
     else:
         folder.preamble = list(NEW_FILE_COMMENT)
         folder.doc = {"entries": {}}
     digest, mtime = _disk_stamp(yaml_path)
     archive_value = media_archive_value_from_text(media_env_text_at(root))
-    return Repository(
+    return Collection(
         folder=folder,
         saved_text=_dump(folder),
         disk_digest=digest,
@@ -211,20 +211,20 @@ def open_repository(path: Path) -> Repository:
     )
 
 
-def reload_repository(repo: Repository) -> Repository:
-    return open_repository(repo.path)
+def reload_collection(collection: Collection) -> Collection:
+    return open_collection(collection.path)
 
 
-def is_dirty(repo: Repository) -> bool:
-    return _dump(repo.folder) != repo.saved_text or repo.archive_value != repo.archive_saved
+def is_dirty(collection: Collection) -> bool:
+    return _dump(collection.folder) != collection.saved_text or collection.archive_value != collection.archive_saved
 
 
-def current_text(repo: Repository) -> str:
-    return _dump(repo.folder)
+def current_text(collection: Collection) -> str:
+    return _dump(collection.folder)
 
 
 def inventory(
-    repo: Repository,
+    collection: Collection,
     *,
     probe: bool = True,
     previous: list[MediaItem] | None = None,
@@ -234,7 +234,7 @@ def inventory(
     probe=False skips ffprobe. Pass the last rows as previous so media
     findings from the last probe stay on the table.
     """
-    folder = repo.folder
+    folder = collection.folder
     findings = check_folder(folder, hashes=False, probe=probe)
     if not probe and previous:
         findings.extend(_kept_media_findings(previous, findings))
@@ -264,27 +264,27 @@ def _kept_media_findings(previous: list[MediaItem], findings: list[Finding]) -> 
     return kept
 
 
-def collection_values(repo: Repository) -> dict[str, str]:
+def collection_values(collection: Collection) -> dict[str, str]:
     values: dict[str, str] = {}
-    for key in collection_keys(repo):
-        values[key] = _display(repo.folder.doc.get(key))
+    for key in collection_keys(collection):
+        values[key] = _display(collection.folder.doc.get(key))
     return values
 
 
-def collection_keys(repo: Repository) -> list[str]:
+def collection_keys(collection: Collection) -> list[str]:
     keys: list[str] = []
     for key in COLLECTION_FIELDS:
         keys.append(key)
-    for key in repo.folder.doc:
+    for key in collection.folder.doc:
         if key != "entries" and key not in keys:
             keys.append(key)
     return keys
 
 
-def visible_collection_keys(repo: Repository) -> list[str]:
+def visible_collection_keys(collection: Collection) -> list[str]:
     """Collection keys for the editor. Kaltura stays hidden until one value is set."""
-    keys = collection_keys(repo)
-    if kaltura_in_use(repo):
+    keys = collection_keys(collection)
+    if kaltura_in_use(collection):
         for key in KALTURA_COLLECTION_FIELDS:
             if key not in keys:
                 keys.append(key)
@@ -292,12 +292,12 @@ def visible_collection_keys(repo: Repository) -> list[str]:
     return [key for key in keys if not key.startswith("kaltura_")]
 
 
-def kaltura_in_use(repo: Repository) -> bool:
+def kaltura_in_use(collection: Collection) -> bool:
     """True when any collection or entry Kaltura field has a value."""
-    for key, value in repo.folder.doc.items():
+    for key, value in collection.folder.doc.items():
         if key.startswith("kaltura_") and _field_set(value):
             return True
-    for raw in repo.folder.entries.values():
+    for raw in collection.folder.entries.values():
         if isinstance(raw, dict) and _field_set(raw.get("kaltura_id")):
             return True
     return False
@@ -311,34 +311,34 @@ def _field_set(value: Any) -> bool:
     return True
 
 
-def extra_collection_fields(repo: Repository) -> dict[str, Any]:
+def extra_collection_fields(collection: Collection) -> dict[str, Any]:
     skip = set(COLLECTION_FIELDS) | {"entries"}
-    return {key: value for key, value in repo.folder.doc.items() if key not in skip}
+    return {key: value for key, value in collection.folder.doc.items() if key not in skip}
 
 
-def set_collection_field(repo: Repository, key: str, value: str) -> None:
+def set_collection_field(collection: Collection, key: str, value: str) -> None:
     text = value.strip() if key != "extra_description" else value.rstrip()
-    current = repo.folder.doc.get(key)
+    current = collection.folder.doc.get(key)
     if text == "":
-        if key in repo.folder.doc and current is None:
+        if key in collection.folder.doc and current is None:
             return
-        repo.folder.doc.pop(key, None)
+        collection.folder.doc.pop(key, None)
         return
     if isinstance(current, bool):
         lowered = text.casefold()
         if lowered in {"true", "false"}:
-            repo.folder.doc[key] = lowered == "true"
+            collection.folder.doc[key] = lowered == "true"
             return
     if isinstance(current, int) and not isinstance(current, bool):
         number = as_int(text)
         if number is not None:
-            repo.folder.doc[key] = number
+            collection.folder.doc[key] = number
             return
-    repo.folder.doc[key] = text
+    collection.folder.doc[key] = text
 
 
-def media_env_text(repo: Repository) -> str:
-    return media_env_text_at(repo.path)
+def media_env_text(collection: Collection) -> str:
+    return media_env_text_at(collection.path)
 
 
 def media_env_text_at(folder: Path) -> str:
@@ -360,36 +360,94 @@ def media_archive_value_from_text(text: str) -> str:
     return found
 
 
-def set_media_archive(repo: Repository, value: str) -> None:
-    repo.archive_value = value.strip()
+def set_media_archive(collection: Collection, value: str) -> None:
+    collection.archive_value = value.strip()
 
 
-def archive_root(repo: Repository) -> Path | None:
-    raw = repo.archive_value.strip()
+def archive_root(collection: Collection) -> Path | None:
+    raw = collection.archive_value.strip()
     if raw == "":
         return None
     path = Path(os.path.expandvars(raw)).expanduser()
     if not path.is_absolute():
-        path = repo.path / path
+        path = collection.path / path
     return path.resolve()
 
 
-def archive_ready(repo: Repository) -> bool:
+def archive_ready(collection: Collection) -> bool:
     """True when MEDIA_ARCHIVE is set and that folder exists."""
-    root = archive_root(repo)
+    root = archive_root(collection)
     return root is not None and root.is_dir()
 
 
-def save_media_env(repo: Repository) -> bool:
+def save_media_env(collection: Collection) -> bool:
     """Write MEDIA_ARCHIVE into media.env when that setting changed."""
-    if repo.archive_value == repo.archive_saved:
+    if collection.archive_value == collection.archive_saved:
         return False
-    path = repo.path / "media.env"
-    current = media_env_text(repo)
-    updated = write_media_env_var(current, ARCHIVE_ENV, repo.archive_value)
+    path = collection.path / "media.env"
+    current = media_env_text(collection)
+    updated = write_media_env_var(current, ARCHIVE_ENV, collection.archive_value)
     path.write_text(updated, encoding="utf-8")
-    repo.archive_saved = repo.archive_value
+    collection.archive_saved = collection.archive_value
     return True
+
+
+def tsugi_media_root() -> Path:
+    """The tsugi-media checkout that holds this package."""
+    return Path(__file__).resolve().parent.parent
+
+
+def media_env_template(root: Path) -> str:
+    """Starter media.env for a new collection. MEDIA_ARCHIVE stays unset."""
+    media_root = str(root.resolve())
+    checkout = str(tsugi_media_root())
+    return (
+        "# Source from this folder before running tv or tv-media:\n"
+        "#   source ./media.env\n"
+        "\n"
+        f"export MEDIA_ROOT={_quote_env(media_root)}\n"
+        f"export TSUGI_MEDIA={_quote_env(checkout)}\n"
+        'export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"\n'
+        "\n"
+        'PWD_NOW="$(pwd -P)"\n'
+        "\n"
+        'case "$PWD_NOW" in\n'
+        '  "$MEDIA_ROOT"|"$MEDIA_ROOT"/*) ;;\n'
+        "  *)\n"
+        '    echo "ERROR: media.env is for this folder; pwd is $PWD_NOW" >&2\n'
+        '    echo "       expected under $MEDIA_ROOT" >&2\n'
+        "    return 1 2>/dev/null || exit 1\n"
+        "    ;;\n"
+        "esac\n"
+        "\n"
+        'case ":$PATH:" in\n'
+        '  *":$TSUGI_MEDIA/bin:"*) ;;\n'
+        '  *) export PATH="$TSUGI_MEDIA/bin:$PATH" ;;\n'
+        "esac\n"
+        "\n"
+        'echo "media.env: ready (pwd=$PWD_NOW); run tv help for commands"\n'
+    )
+
+
+def bootstrap_collection(path: Path) -> Path:
+    """Create a collection folder with media.env and a starter media.yaml.
+
+    An existing media.yaml is left alone. An existing media.env is refused.
+    Videos already in the folder stay put. Archive, captions, and whisper
+    folders are not created.
+    """
+    root = path.expanduser()
+    if root.exists() and not root.is_dir():
+        raise CollectionError(f"Not a folder: {root}")
+    if (root / "media.env").is_file():
+        raise CollectionError(f"{root} already has media.env. Open that collection instead.")
+    root.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    yaml_path = root / "media.yaml"
+    if not yaml_path.is_file():
+        write_file(yaml_path, list(NEW_FILE_COMMENT), {"entries": {}})
+    (root / "media.env").write_text(media_env_template(root), encoding="utf-8")
+    return root
 
 
 def write_media_env_var(text: str, name: str, value: str) -> str:
@@ -425,25 +483,25 @@ def write_media_env_var(text: str, name: str, value: str) -> str:
     return body
 
 
-def entry_values(repo: Repository, rel: str) -> dict[str, Any]:
-    raw = repo.folder.entries.get(rel)
+def entry_values(collection: Collection, rel: str) -> dict[str, Any]:
+    raw = collection.folder.entries.get(rel)
     if raw is None:
         return {}
     return dict(entry_map(raw, rel))
 
 
-def extra_entry_fields(repo: Repository, rel: str) -> dict[str, Any]:
-    values = entry_values(repo, rel)
+def extra_entry_fields(collection: Collection, rel: str) -> dict[str, Any]:
+    values = entry_values(collection, rel)
     extras = {key: value for key, value in values.items() if key not in ENTRY_KNOWN_FIELDS}
-    if not kaltura_in_use(repo):
+    if not kaltura_in_use(collection):
         extras.pop("kaltura_id", None)
     return extras
 
 
-def set_entry_field(repo: Repository, rel: str, key: str, value: Any) -> None:
-    if rel not in repo.folder.entries:
-        raise RepositoryError(f"{rel} is not in media.yaml")
-    entry = entry_map(repo.folder.entries[rel], rel)
+def set_entry_field(collection: Collection, rel: str, key: str, value: Any) -> None:
+    if rel not in collection.folder.entries:
+        raise CollectionError(f"{rel} is not in media.yaml")
+    entry = entry_map(collection.folder.entries[rel], rel)
     if key in ENTRY_INT_FIELDS:
         if value is None or (isinstance(value, str) and value.strip() == ""):
             entry.pop(key, None)
@@ -466,10 +524,10 @@ def set_entry_field(repo: Repository, rel: str, key: str, value: Any) -> None:
             entry.pop(key, None)
         else:
             entry[key] = text
-    repo.folder.entries[rel] = entry
+    collection.folder.entries[rel] = entry
 
 
-def add_discovered(repo: Repository, rels: list[str] | None = None) -> list[str]:
+def add_discovered(collection: Collection, rels: list[str] | None = None) -> list[str]:
     """Add media.yaml entries for videos the file does not already name.
 
     Existing titles and keys stay as they are. Video files are not moved.
@@ -477,28 +535,28 @@ def add_discovered(repo: Repository, rels: list[str] | None = None) -> list[str]
     wanted = None if rels is None else set(rels)
     notes: list[str] = []
     if wanted is None:
-        return add_missing(repo.folder, hint=None)
-    for rel in videos_in(repo.folder.path):
+        return add_missing(collection.folder, hint=None)
+    for rel in videos_in(collection.folder.path):
         if rel not in wanted:
             continue
-        if rel in repo.folder.entries:
+        if rel in collection.folder.entries:
             notes.append(f"ok    {rel}")
             continue
-        notes.append(_add_one(repo.folder, rel))
+        notes.append(_add_one(collection.folder, rel))
     return notes
 
 
-def discovered_files(repo: Repository) -> list[str]:
-    return [rel for rel in videos_in(repo.folder.path) if rel not in repo.folder.entries]
+def discovered_files(collection: Collection) -> list[str]:
+    return [rel for rel in videos_in(collection.folder.path) if rel not in collection.folder.entries]
 
 
 RESERVED_FOLDERS = {"captions", "whisper", "archive"}
 
 
-def folders_in(repo: Repository) -> list[str]:
+def folders_in(collection: Collection) -> list[str]:
     """Video folders in the collection, including empty ones."""
     found: list[str] = []
-    root = repo.path
+    root = collection.path
     for dirpath, dirnames, _filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root)
         skip = {"captions", "whisper"}
@@ -510,7 +568,7 @@ def folders_in(repo: Repository) -> list[str]:
     return found
 
 
-def add_folder(repo: Repository, name: str) -> str:
+def add_folder(collection: Collection, name: str) -> str:
     """Create one folder at the collection root."""
     folder = name.strip().strip("/")
     if folder == "" or "/" in folder or "\\" in folder or folder.startswith("."):
@@ -519,14 +577,14 @@ def add_folder(repo: Repository, name: str) -> str:
         raise ArchiveError(f"{folder} is reserved")
     if _unsafe(folder):
         raise ArchiveError(f"{folder}: path leaves the folder")
-    dest = repo.path / folder
+    dest = collection.path / folder
     if dest.exists():
         raise ArchiveError(f"{folder} is already in the collection")
     dest.mkdir()
     return folder
 
 
-def add_video_file(repo: Repository, source: Path, *, folder: str = "") -> str:
+def add_video_file(collection: Collection, source: Path, *, folder: str = "") -> str:
     """Copy a video into the collection or one folder and catalog it.
 
     The source file is left where it is. A new media.yaml entry is written
@@ -542,7 +600,7 @@ def add_video_file(repo: Repository, source: Path, *, folder: str = "") -> str:
     if folder:
         if _unsafe(folder) or folder.split("/")[0] in RESERVED_FOLDERS:
             raise ArchiveError(f"{folder}: path leaves the folder")
-        dest_dir = repo.path / folder
+        dest_dir = collection.path / folder
         if not dest_dir.is_dir():
             raise ArchiveError(f"{folder} is not a folder in the collection")
         rel = f"{folder}/{source.name}"
@@ -550,102 +608,102 @@ def add_video_file(repo: Repository, source: Path, *, folder: str = "") -> str:
         rel = source.name
     if _unsafe(rel):
         raise ArchiveError(f"{rel}: path leaves the folder")
-    dest = repo.path / rel
+    dest = collection.path / rel
     if dest.exists():
         raise ArchiveError(f"{rel} is already in the folder")
     if source.resolve() == dest.resolve():
         raise ArchiveError("choose a video from outside this slot")
-    _ensure_unchanged(repo)
+    _ensure_unchanged(collection)
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         shutil.copy2(source, dest)
-        if rel in repo.folder.entries:
-            entry = entry_map(repo.folder.entries[rel], rel)
+        if rel in collection.folder.entries:
+            entry = entry_map(collection.folder.entries[rel], rel)
             _clear_archived(entry)
-            repo.folder.entries[rel] = entry
-            _adopt_replaced_file(repo.folder, rel)
+            collection.folder.entries[rel] = entry
+            _adopt_replaced_file(collection.folder, rel)
         else:
-            repo.folder.entries[rel] = new_entry(dest, rel)
-        save_repository(repo)
+            collection.folder.entries[rel] = new_entry(dest, rel)
+        save_collection(collection)
     except Exception:
         if dest.exists():
             dest.unlink()
-        loaded = open_repository(repo.path)
-        repo.folder.preamble = loaded.folder.preamble
-        repo.folder.doc = loaded.folder.doc
-        repo.folder.exists = loaded.folder.exists
-        repo.saved_text = loaded.saved_text
-        repo.disk_digest = loaded.disk_digest
-        repo.disk_mtime_ns = loaded.disk_mtime_ns
+        loaded = open_collection(collection.path)
+        collection.folder.preamble = loaded.folder.preamble
+        collection.folder.doc = loaded.folder.doc
+        collection.folder.exists = loaded.folder.exists
+        collection.saved_text = loaded.saved_text
+        collection.disk_digest = loaded.disk_digest
+        collection.disk_mtime_ns = loaded.disk_mtime_ns
         raise
     return rel
 
 
-def delete_video(repo: Repository, rel: str) -> None:
+def delete_video(collection: Collection, rel: str) -> None:
     """Delete one video, its captions, and its media.yaml entry."""
     if _unsafe(rel):
         raise ArchiveError(f"{rel}: path leaves the folder")
-    _ensure_unchanged(repo)
-    video = repo.path / rel
-    captions = caption_sidecars(repo, rel)
+    _ensure_unchanged(collection)
+    video = collection.path / rel
+    captions = caption_sidecars(collection, rel)
     try:
         if video.is_file():
             video.unlink()
         for caption in captions:
             caption.unlink()
-        repo.folder.entries.pop(rel, None)
-        save_repository(repo)
+        collection.folder.entries.pop(rel, None)
+        save_collection(collection)
     except Exception:
-        loaded = open_repository(repo.path)
-        repo.folder.preamble = loaded.folder.preamble
-        repo.folder.doc = loaded.folder.doc
-        repo.folder.exists = loaded.folder.exists
-        repo.saved_text = loaded.saved_text
-        repo.disk_digest = loaded.disk_digest
-        repo.disk_mtime_ns = loaded.disk_mtime_ns
+        loaded = open_collection(collection.path)
+        collection.folder.preamble = loaded.folder.preamble
+        collection.folder.doc = loaded.folder.doc
+        collection.folder.exists = loaded.folder.exists
+        collection.saved_text = loaded.saved_text
+        collection.disk_digest = loaded.disk_digest
+        collection.disk_mtime_ns = loaded.disk_mtime_ns
         raise
 
 
-def delete_folder(repo: Repository, folder: str) -> None:
+def delete_folder(collection: Collection, folder: str) -> None:
     """Delete one folder, the videos and captions in it, and their media.yaml entries."""
     folder = folder.strip().strip("/")
     if folder == "" or _unsafe(folder) or folder.split("/")[0] in RESERVED_FOLDERS:
         raise ArchiveError(f"{folder}: path leaves the folder")
-    path = repo.path / folder
+    path = collection.path / folder
     if not path.is_dir():
         raise ArchiveError(f"{folder} is not a folder in the collection")
-    _ensure_unchanged(repo)
+    _ensure_unchanged(collection)
     prefix = folder + "/"
-    rels = [rel for rel in list(repo.folder.entries) if rel == folder or rel.startswith(prefix)]
-    rels.extend(rel for rel in videos_in(repo.path) if rel.startswith(prefix) and rel not in rels)
+    rels = [rel for rel in list(collection.folder.entries) if rel == folder or rel.startswith(prefix)]
+    rels.extend(rel for rel in videos_in(collection.path) if rel.startswith(prefix) and rel not in rels)
     try:
         for rel in rels:
-            video = repo.path / rel
+            video = collection.path / rel
             if video.is_file():
                 video.unlink()
-            for caption in caption_sidecars(repo, rel):
+            for caption in caption_sidecars(collection, rel):
                 caption.unlink()
-            repo.folder.entries.pop(rel, None)
-        caption_dir = repo.path / "captions" / folder
+            collection.folder.entries.pop(rel, None)
+        caption_dir = collection.path / "captions" / folder
         if caption_dir.is_dir():
             shutil.rmtree(caption_dir)
         shutil.rmtree(path)
-        save_repository(repo)
+        save_collection(collection)
     except Exception:
-        loaded = open_repository(repo.path)
-        repo.folder.preamble = loaded.folder.preamble
-        repo.folder.doc = loaded.folder.doc
-        repo.folder.exists = loaded.folder.exists
-        repo.saved_text = loaded.saved_text
-        repo.disk_digest = loaded.disk_digest
-        repo.disk_mtime_ns = loaded.disk_mtime_ns
+        loaded = open_collection(collection.path)
+        collection.folder.preamble = loaded.folder.preamble
+        collection.folder.doc = loaded.folder.doc
+        collection.folder.exists = loaded.folder.exists
+        collection.saved_text = loaded.saved_text
+        collection.disk_digest = loaded.disk_digest
+        collection.disk_mtime_ns = loaded.disk_mtime_ns
         raise
 
 
-def missing_files(repo: Repository) -> list[str]:
+def missing_files(collection: Collection) -> list[str]:
     missing: list[str] = []
-    for rel, raw in repo.folder.entries.items():
-        if (repo.folder.path / rel).is_file():
+    for rel, raw in collection.folder.entries.items():
+        if (collection.folder.path / rel).is_file():
             continue
         entry = raw if isinstance(raw, dict) else {}
         if entry_archived(entry):
@@ -654,10 +712,10 @@ def missing_files(repo: Repository) -> list[str]:
     return missing
 
 
-def archived_files(repo: Repository) -> list[str]:
+def archived_files(collection: Collection) -> list[str]:
     found: list[str] = []
-    for rel, raw in repo.folder.entries.items():
-        if (repo.folder.path / rel).is_file():
+    for rel, raw in collection.folder.entries.items():
+        if (collection.folder.path / rel).is_file():
             continue
         entry = raw if isinstance(raw, dict) else {}
         if entry_archived(entry):
@@ -665,15 +723,15 @@ def archived_files(repo: Repository) -> list[str]:
     return found
 
 
-def validate_save(repo: Repository) -> list[str]:
+def validate_save(collection: Collection) -> list[str]:
     """Problems that should block writing media.yaml."""
     errors: list[str] = []
     try:
-        _dump(repo.folder)
+        _dump(collection.folder)
     except YamlError as exc:
         errors.append(str(exc))
         return errors
-    entries = repo.folder.doc.get("entries")
+    entries = collection.folder.doc.get("entries")
     if entries is None:
         return errors
     if not isinstance(entries, dict):
@@ -702,18 +760,18 @@ def validate_save(repo: Repository) -> list[str]:
     return errors
 
 
-def check_messages(repo: Repository, *, hashes: bool = False) -> list[str]:
-    messages, _summary = check_report(repo, hashes=hashes)
+def check_messages(collection: Collection, *, hashes: bool = False) -> list[str]:
+    messages, _summary = check_report(collection, hashes=hashes)
     return messages
 
 
-def check_report(repo: Repository, *, hashes: bool = False) -> tuple[list[str], list[str]]:
-    findings = check_folder(repo.folder, hashes=hashes)
+def check_report(collection: Collection, *, hashes: bool = False) -> tuple[list[str], list[str]]:
+    findings = check_folder(collection.folder, hashes=hashes)
     messages = [f"{item.kind}: {item.rel}: {item.detail}" for item in findings]
-    return messages, check_summary_lines(repo.folder, findings)
+    return messages, check_summary_lines(collection.folder, findings)
 
 
-def save_repository(repo: Repository, *, overwrite: bool = False) -> bool:
+def save_collection(collection: Collection, *, overwrite: bool = False) -> bool:
     """Write media.yaml when the in-memory catalog has changed.
 
     Returns True when the file was written. An unmodified catalog is left
@@ -721,38 +779,38 @@ def save_repository(repo: Repository, *, overwrite: bool = False) -> bool:
     disk changed since it was loaded, ManifestConflict is raised unless
     overwrite is true.
     """
-    errors = validate_save(repo)
+    errors = validate_save(collection)
     if errors:
         raise ManifestInvalid("\n".join(errors))
-    text = _dump(repo.folder)
+    text = _dump(collection.folder)
     wrote = False
-    if text != repo.saved_text:
+    if text != collection.saved_text:
         if not overwrite:
-            _ensure_unchanged(repo)
-        write_file(repo.yaml_path, repo.folder.preamble, repo.folder.doc)
-        repo.folder.exists = True
-        repo.saved_text = text
-        repo.disk_digest, repo.disk_mtime_ns = _disk_stamp(repo.yaml_path)
+            _ensure_unchanged(collection)
+        write_file(collection.yaml_path, collection.folder.preamble, collection.folder.doc)
+        collection.folder.exists = True
+        collection.saved_text = text
+        collection.disk_digest, collection.disk_mtime_ns = _disk_stamp(collection.yaml_path)
         wrote = True
-    if save_media_env(repo):
+    if save_media_env(collection):
         wrote = True
     return wrote
 
 
-def video_path(repo: Repository, rel: str) -> Path:
-    return repo.path / rel
+def video_path(collection: Collection, rel: str) -> Path:
+    return collection.path / rel
 
 
-def caption_path(repo: Repository, rel: str) -> Path:
-    return repo.path / caption_rel(rel)
+def caption_path(collection: Collection, rel: str) -> Path:
+    return collection.path / caption_rel(rel)
 
 
-def transcript_path(repo: Repository, rel: str) -> Path:
-    return caption_path(repo, rel).with_suffix(".txt")
+def transcript_path(collection: Collection, rel: str) -> Path:
+    return caption_path(collection, rel).with_suffix(".txt")
 
 
-def caption_sidecars(repo: Repository, rel: str) -> list[Path]:
-    base = caption_path(repo, rel)
+def caption_sidecars(collection: Collection, rel: str) -> list[Path]:
+    base = caption_path(collection, rel)
     found: list[Path] = []
     for suffix in CAPTION_SUFFIXES:
         path = base.with_suffix(suffix)
@@ -766,15 +824,15 @@ def archived_filename(name: str, day: str) -> str:
     return f"{path.stem}-{day}{path.suffix}"
 
 
-def archive_destination(repo: Repository, rel: str, day: str) -> Path:
-    root = archive_root(repo)
+def archive_destination(collection: Collection, rel: str, day: str) -> Path:
+    root = archive_root(collection)
     if root is None:
         raise ArchiveError("Set MEDIA_ARCHIVE in media.env before archiving a video")
     relative = Path(rel)
     return root / relative.parent / archived_filename(relative.name, day)
 
 
-def archive_item(repo: Repository, rel: str, *, when: date | None = None) -> ArchiveMove:
+def archive_item(collection: Collection, rel: str, *, when: date | None = None) -> ArchiveMove:
     """Move one video and its captions into the archive folder.
 
     The live names stay in media.yaml, marked archived, so the same path can
@@ -783,31 +841,31 @@ def archive_item(repo: Repository, rel: str, *, when: date | None = None) -> Arc
     """
     if _unsafe(rel):
         raise ArchiveError(f"{rel}: path leaves the folder")
-    source = repo.path / rel
+    source = collection.path / rel
     if not source.is_file():
         raise ArchiveError(f"{rel} is not in the folder")
-    root = archive_root(repo)
+    root = archive_root(collection)
     if root is None:
         raise ArchiveError("Set MEDIA_ARCHIVE in media.env before archiving a video")
     if not root.is_dir():
         raise ArchiveError(f"MEDIA_ARCHIVE folder does not exist: {root}")
-    if root == repo.path.resolve():
+    if root == collection.path.resolve():
         raise ArchiveError("MEDIA_ARCHIVE cannot be the collection folder itself")
     day = (when or date.today()).isoformat()
     if not ARCHIVE_DATE.fullmatch(day):
         raise ArchiveError(f"archive date must be YYYY-MM-DD, not {day}")
-    dest_video = archive_destination(repo, rel, day)
+    dest_video = archive_destination(collection, rel, day)
     moves: list[tuple[Path, Path]] = [(source, dest_video)]
     dest_captions: list[Path] = []
-    for caption in caption_sidecars(repo, rel):
+    for caption in caption_sidecars(collection, rel):
         dest = root / Path(caption_rel(rel)).parent / archived_filename(caption.name, day)
         moves.append((caption, dest))
         dest_captions.append(dest)
     for _src, dest in moves:
         if dest.exists():
             raise ArchiveError(f"archive already has {dest}")
-    _ensure_unchanged(repo)
-    previous = repo.folder.entries.get(rel)
+    _ensure_unchanged(collection)
+    previous = collection.folder.entries.get(rel)
     previous_copy = dict(previous) if isinstance(previous, dict) else previous
     done: list[tuple[Path, Path]] = []
     try:
@@ -815,22 +873,22 @@ def archive_item(repo: Repository, rel: str, *, when: date | None = None) -> Arc
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dest))
             done.append((src, dest))
-        _mark_archived(repo, rel, day, dest_video, root)
-        save_repository(repo)
+        _mark_archived(collection, rel, day, dest_video, root)
+        save_collection(collection)
     except Exception:
         for src, dest in reversed(done):
             if dest.exists() and not src.exists():
                 src.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(dest), str(src))
         if previous_copy is None:
-            repo.folder.entries.pop(rel, None)
+            collection.folder.entries.pop(rel, None)
         else:
-            repo.folder.entries[rel] = previous_copy
+            collection.folder.entries[rel] = previous_copy
         raise
     return ArchiveMove(rel=rel, day=day, video=dest_video, captions=dest_captions)
 
 
-def unarchive_item(repo: Repository, rel: str) -> ArchiveMove:
+def unarchive_item(collection: Collection, rel: str) -> ArchiveMove:
     """Move an archived video and its captions back to the live names.
 
     The media.yaml slot stays. archived, archived_at, and archived_file are
@@ -838,27 +896,27 @@ def unarchive_item(repo: Repository, rel: str) -> ArchiveMove:
     """
     if _unsafe(rel):
         raise ArchiveError(f"{rel}: path leaves the folder")
-    if rel not in repo.folder.entries:
+    if rel not in collection.folder.entries:
         raise ArchiveError(f"{rel} is not in media.yaml")
-    entry = entry_map(repo.folder.entries[rel], rel)
+    entry = entry_map(collection.folder.entries[rel], rel)
     if not entry_archived(entry):
         raise ArchiveError(f"{rel} is not marked archived")
-    live = repo.path / rel
+    live = collection.path / rel
     if live.exists():
         raise ArchiveError(f"{rel} is already in the folder; refresh instead of unarchiving")
-    root = archive_root(repo)
+    root = archive_root(collection)
     if root is None:
         raise ArchiveError("Set MEDIA_ARCHIVE in media.env before unarchiving a video")
     if not root.is_dir():
         raise ArchiveError(f"MEDIA_ARCHIVE folder does not exist: {root}")
-    source_video = _archived_video_path(repo, rel, entry, root)
+    source_video = _archived_video_path(collection, rel, entry, root)
     if not source_video.is_file():
         raise ArchiveError(f"archived video is missing: {source_video}")
     day = text_of(entry.get("archived_at"))
     moves: list[tuple[Path, Path]] = [(source_video, live)]
     restored_captions: list[Path] = []
     for suffix in CAPTION_SUFFIXES:
-        live_caption = caption_path(repo, rel).with_suffix(suffix)
+        live_caption = caption_path(collection, rel).with_suffix(suffix)
         source_caption = _archived_caption_path(root, rel, suffix, day, source_video)
         if source_caption is None:
             continue
@@ -871,7 +929,7 @@ def unarchive_item(repo: Repository, rel: str) -> ArchiveMove:
             raise ArchiveError(f"already has {dest}")
         if not src.is_file():
             raise ArchiveError(f"archived file is missing: {src}")
-    _ensure_unchanged(repo)
+    _ensure_unchanged(collection)
     previous_copy = dict(entry)
     done: list[tuple[Path, Path]] = []
     try:
@@ -880,19 +938,19 @@ def unarchive_item(repo: Repository, rel: str) -> ArchiveMove:
             shutil.move(str(src), str(dest))
             done.append((src, dest))
         _clear_archived(entry)
-        repo.folder.entries[rel] = entry
-        save_repository(repo)
+        collection.folder.entries[rel] = entry
+        save_collection(collection)
     except Exception:
         for src, dest in reversed(done):
             if dest.exists() and not src.exists():
                 src.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(dest), str(src))
-        repo.folder.entries[rel] = previous_copy
+        collection.folder.entries[rel] = previous_copy
         raise
     return ArchiveMove(rel=rel, day=day, video=live, captions=restored_captions)
 
 
-def accept_replacements(repo: Repository) -> list[str]:
+def accept_replacements(collection: Collection) -> list[str]:
     """Keep an archived media.yaml entry when a replacement video appears.
 
     The same path reuses the slot as-is. The same stem with a new extension,
@@ -901,68 +959,68 @@ def accept_replacements(repo: Repository) -> list[str]:
     added_at, and container_creation are refreshed from the new file.
     """
     found: list[str] = []
-    for rel, raw in list(repo.folder.entries.items()):
+    for rel, raw in list(collection.folder.entries.items()):
         if not isinstance(raw, dict) or not entry_archived(raw):
             continue
-        if not (repo.path / rel).is_file():
+        if not (collection.path / rel).is_file():
             continue
         _clear_archived(raw)
-        repo.folder.entries[rel] = raw
-        _adopt_replaced_file(repo.folder, rel)
+        collection.folder.entries[rel] = raw
+        _adopt_replaced_file(collection.folder, rel)
         found.append(rel)
     archived_by_stem: dict[str, list[str]] = {}
-    for rel, raw in repo.folder.entries.items():
+    for rel, raw in collection.folder.entries.items():
         if not isinstance(raw, dict) or not entry_archived(raw):
             continue
-        if (repo.path / rel).is_file():
+        if (collection.path / rel).is_file():
             continue
         archived_by_stem.setdefault(_slot_stem(rel), []).append(rel)
-    for rel in videos_in(repo.path):
-        if rel in repo.folder.entries:
+    for rel in videos_in(collection.path):
+        if rel in collection.folder.entries:
             continue
         matches = archived_by_stem.get(_slot_stem(rel), [])
         if len(matches) != 1:
             continue
         old = matches[0]
-        entry = repo.folder.entries.pop(old)
+        entry = collection.folder.entries.pop(old)
         _clear_archived(entry)
-        repo.folder.entries[rel] = entry
-        _adopt_replaced_file(repo.folder, rel)
+        collection.folder.entries[rel] = entry
+        _adopt_replaced_file(collection.folder, rel)
         found.append(rel)
         archived_by_stem[_slot_stem(rel)] = []
     return found
 
 
-def refresh_metadata(repo: Repository, rel: str) -> list[str]:
+def refresh_metadata(collection: Collection, rel: str) -> list[str]:
     """Update size, sha256, duration, and container_creation. Titles and keys stay.
 
     The catalog is left dirty so Save can write media.yaml.
     """
-    if rel not in repo.folder.entries:
-        raise RepositoryError(f"{rel} is not in media.yaml")
-    if not (repo.path / rel).is_file():
-        raise RepositoryError(f"{rel} is not in the folder")
-    return apply_meta(repo.folder, only=[rel], everything=True)
+    if rel not in collection.folder.entries:
+        raise CollectionError(f"{rel} is not in media.yaml")
+    if not (collection.path / rel).is_file():
+        raise CollectionError(f"{rel} is not in the folder")
+    return apply_meta(collection.folder, only=[rel], everything=True)
 
 
-def make_captions(repo: Repository, rel: str, *, force: bool = False) -> str:
+def make_captions(collection: Collection, rel: str, *, force: bool = False) -> str:
     """Transcribe one video with the same Whisper path as ``tv captions``."""
-    if not (repo.path / rel).is_file():
+    if not (collection.path / rel).is_file():
         raise CaptionError(f"{rel} is not in the folder")
     _ensure_tool_path()
     try:
-        failures, wrote = transcribe(repo.folder, only=[rel], force=force)
+        failures, wrote = transcribe(collection.folder, only=[rel], force=force)
     except SystemExit as exc:
         raise CaptionError(str(exc)) from exc
-    if wrote or is_dirty(repo):
-        save_repository(repo)
-    caption = repo.path / caption_rel(rel)
+    if wrote or is_dirty(collection):
+        save_collection(collection)
+    caption = collection.path / caption_rel(rel)
     if failures or not caption.is_file():
         raise CaptionError(f"captions were not written for {rel}")
     return str(caption)
 
 
-def generate_ai_text(repo: Repository, rel: str) -> str:
+def generate_ai_text(collection: Collection, rel: str) -> str:
     """Draft title, description, and tags from the caption transcript.
 
     Uses the same llama.cpp path as ``tv describe --apply --force --only``.
@@ -970,16 +1028,16 @@ def generate_ai_text(repo: Repository, rel: str) -> str:
     ``title_ai``, ``description_ai``, and ``tags_ai`` unless those catalog
     fields are blank.
     """
-    if rel not in repo.folder.entries:
+    if rel not in collection.folder.entries:
         raise DescribeError(f"{rel} is not in media.yaml")
-    transcript = transcript_path(repo, rel)
+    transcript = transcript_path(collection, rel)
     if not transcript.is_file():
-        raise DescribeError(f"Need {transcript.relative_to(repo.path)} before generating AI text")
+        raise DescribeError(f"Need {transcript.relative_to(collection.path)} before generating AI text")
     _ensure_tool_path()
-    _apply_llama_model(repo)
+    _apply_llama_model(collection)
     try:
         failures, wrote = describe(
-            repo.folder,
+            collection.folder,
             only=[rel],
             force=True,
             model=None,
@@ -988,10 +1046,10 @@ def generate_ai_text(repo: Repository, rel: str) -> str:
     except SystemExit as exc:
         raise DescribeError(str(exc)) from exc
     if wrote:
-        save_repository(repo)
+        save_collection(collection)
     if failures or not wrote:
         raise DescribeError(f"AI text was not written for {rel}")
-    entry = entry_map(repo.folder.entries[rel], rel)
+    entry = entry_map(collection.folder.entries[rel], rel)
     title = text_of(entry.get("title_ai")) or text_of(entry.get("title"))
     return title or rel
 
@@ -1010,7 +1068,7 @@ def replacement_destinations(rel: str, source: Path) -> tuple[str, str]:
 
 
 def replace_archived(
-    repo: Repository,
+    collection: Collection,
     rel: str,
     source: Path,
     *,
@@ -1028,10 +1086,10 @@ def replace_archived(
     """
     if _unsafe(rel):
         raise ArchiveError(f"{rel}: path leaves the folder")
-    if rel not in repo.folder.entries:
+    if rel not in collection.folder.entries:
         raise ArchiveError(f"{rel} is not in media.yaml")
-    entry_map(repo.folder.entries[rel], rel)
-    live = repo.path / rel
+    entry_map(collection.folder.entries[rel], rel)
+    live = collection.path / rel
     if live.exists() and not live.is_file():
         raise ArchiveError(f"{rel} is already in the folder")
     source = source.expanduser()
@@ -1047,16 +1105,16 @@ def replace_archived(
         raise ArchiveError(f"{dest_rel} is not a replacement name for {rel}")
     if _unsafe(dest_rel):
         raise ArchiveError(f"{dest_rel}: path leaves the folder")
-    dest = repo.path / dest_rel
+    dest = collection.path / dest_rel
     replacing_live = live.is_file()
     if dest.exists() and not (replacing_live and dest.resolve() == live.resolve()):
         raise ArchiveError(f"{dest_rel} is already in the folder")
-    if dest_rel != rel and dest_rel in repo.folder.entries:
+    if dest_rel != rel and dest_rel in collection.folder.entries:
         raise ArchiveError(f"{dest_rel} is already named in media.yaml")
     if source.resolve() == dest.resolve() or (replacing_live and source.resolve() == live.resolve()):
         raise ArchiveError("choose a different video file to copy in")
-    caption_moves = _replacement_caption_moves(repo, rel, dest_rel) if replacing_live else []
-    _ensure_unchanged(repo)
+    caption_moves = _replacement_caption_moves(collection, rel, dest_rel) if replacing_live else []
+    _ensure_unchanged(collection)
     dest.parent.mkdir(parents=True, exist_ok=True)
     stash: Path | None = None
     moved_captions: list[tuple[Path, Path]] = []
@@ -1071,12 +1129,12 @@ def replace_archived(
             caption_dest.parent.mkdir(parents=True, exist_ok=True)
             src.replace(caption_dest)
             moved_captions.append((src, caption_dest))
-        moved = repo.folder.entries.pop(rel)
+        moved = collection.folder.entries.pop(rel)
         attached = entry_map(moved, dest_rel)
         _clear_archived(attached)
-        repo.folder.entries[dest_rel] = attached
-        _adopt_replaced_file(repo.folder, dest_rel)
-        save_repository(repo)
+        collection.folder.entries[dest_rel] = attached
+        _adopt_replaced_file(collection.folder, dest_rel)
+        save_collection(collection)
     except Exception:
         if dest.exists() and (stash is None or dest.resolve() != stash.resolve()):
             dest.unlink()
@@ -1085,30 +1143,30 @@ def replace_archived(
                 caption_dest.replace(src)
         if stash is not None and stash.exists() and not live.exists():
             stash.replace(live)
-        loaded = open_repository(repo.path)
-        repo.folder.preamble = loaded.folder.preamble
-        repo.folder.doc = loaded.folder.doc
-        repo.folder.exists = loaded.folder.exists
-        repo.saved_text = loaded.saved_text
-        repo.disk_digest = loaded.disk_digest
-        repo.disk_mtime_ns = loaded.disk_mtime_ns
+        loaded = open_collection(collection.path)
+        collection.folder.preamble = loaded.folder.preamble
+        collection.folder.doc = loaded.folder.doc
+        collection.folder.exists = loaded.folder.exists
+        collection.saved_text = loaded.saved_text
+        collection.disk_digest = loaded.disk_digest
+        collection.disk_mtime_ns = loaded.disk_mtime_ns
         raise
     if stash is not None and stash.exists():
         stash.unlink()
     return dest_rel
 
 
-def _replacement_caption_moves(repo: Repository, rel: str, dest_rel: str) -> list[tuple[Path, Path]]:
+def _replacement_caption_moves(collection: Collection, rel: str, dest_rel: str) -> list[tuple[Path, Path]]:
     if caption_rel(rel) == caption_rel(dest_rel):
         return []
     moves: list[tuple[Path, Path]] = []
     for suffix in CAPTION_SUFFIXES:
-        src = caption_path(repo, rel).with_suffix(suffix)
-        dest = caption_path(repo, dest_rel).with_suffix(suffix)
+        src = caption_path(collection, rel).with_suffix(suffix)
+        dest = caption_path(collection, dest_rel).with_suffix(suffix)
         if not src.is_file():
             continue
         if dest.exists():
-            raise ArchiveError(f"{dest.relative_to(repo.path)} is already in the folder")
+            raise ArchiveError(f"{dest.relative_to(collection.path)} is already in the folder")
         moves.append((src, dest))
     return moves
 
@@ -1265,10 +1323,10 @@ def _disk_stamp(path: Path) -> tuple[str | None, int | None]:
     return hashlib.sha256(data).hexdigest(), path.stat().st_mtime_ns
 
 
-def _ensure_unchanged(repo: Repository) -> None:
-    digest, mtime = _disk_stamp(repo.yaml_path)
-    if digest != repo.disk_digest or mtime != repo.disk_mtime_ns:
-        raise ManifestConflict(f"{repo.yaml_path} changed on disk after it was opened")
+def _ensure_unchanged(collection: Collection) -> None:
+    digest, mtime = _disk_stamp(collection.yaml_path)
+    if digest != collection.disk_digest or mtime != collection.disk_mtime_ns:
+        raise ManifestConflict(f"{collection.yaml_path} changed on disk after it was opened")
 
 
 def _display(value: Any) -> str:
@@ -1277,10 +1335,10 @@ def _display(value: Any) -> str:
     return str(value)
 
 
-def _mark_archived(repo: Repository, rel: str, day: str, dest_video: Path, root: Path) -> None:
-    if rel not in repo.folder.entries:
-        repo.folder.entries[rel] = {"logical_key": logical_key_from_path(rel)}
-    entry = entry_map(repo.folder.entries[rel], rel)
+def _mark_archived(collection: Collection, rel: str, day: str, dest_video: Path, root: Path) -> None:
+    if rel not in collection.folder.entries:
+        collection.folder.entries[rel] = {"logical_key": logical_key_from_path(rel)}
+    entry = entry_map(collection.folder.entries[rel], rel)
     try:
         archived_file = dest_video.resolve().relative_to(root).as_posix()
     except ValueError:
@@ -1288,13 +1346,13 @@ def _mark_archived(repo: Repository, rel: str, day: str, dest_video: Path, root:
     entry["archived"] = True
     entry["archived_at"] = day
     entry["archived_file"] = archived_file
-    repo.folder.entries[rel] = entry
+    collection.folder.entries[rel] = entry
 
 
-def _apply_llama_model(repo: Repository) -> None:
+def _apply_llama_model(collection: Collection) -> None:
     if os.environ.get("LLAMA_MODEL"):
         return
-    for line in media_env_text(repo).splitlines():
+    for line in media_env_text(collection).splitlines():
         text = line.strip()
         if text.startswith("export "):
             text = text[7:].strip()
@@ -1330,7 +1388,7 @@ def _clear_archived(entry: dict[str, Any]) -> None:
     entry.pop("archived_file", None)
 
 
-def _archived_video_path(repo: Repository, rel: str, entry: dict[str, Any], root: Path) -> Path:
+def _archived_video_path(collection: Collection, rel: str, entry: dict[str, Any], root: Path) -> Path:
     stored = text_of(entry.get("archived_file"))
     if stored:
         if _unsafe(stored):
@@ -1339,7 +1397,7 @@ def _archived_video_path(repo: Repository, rel: str, entry: dict[str, Any], root
     day = text_of(entry.get("archived_at"))
     if not ARCHIVE_DATE.fullmatch(day):
         raise ArchiveError(f"{rel}: archived_at is missing")
-    return archive_destination(repo, rel, day)
+    return archive_destination(collection, rel, day)
 
 
 def _archived_caption_path(

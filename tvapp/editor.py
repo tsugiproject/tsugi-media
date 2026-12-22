@@ -24,10 +24,10 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from tvutil.repository import (
+from tvutil.collection import (
     ENTRY_BLOCK_FIELDS,
     MediaItem,
-    Repository,
+    Collection,
     archive_ready,
     archive_root,
     transcript_path,
@@ -113,7 +113,7 @@ class DetailsEditor(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._repo: Repository | None = None
+        self._collection: Collection | None = None
         self._rel: str | None = None
         self._folder: str | None = None
         self._mode = MODE_NONE
@@ -132,7 +132,7 @@ class DetailsEditor(QWidget):
         body = QWidget()
         self._body = QVBoxLayout(body)
 
-        self._empty_label = QLabel("Open a repository to inspect a collection, folder, or video.")
+        self._empty_label = QLabel("Open a collection to inspect a folder or video.")
         self._empty_label.setWordWrap(True)
         self._body.addWidget(self._empty_label)
 
@@ -336,12 +336,12 @@ class DetailsEditor(QWidget):
     def _show_ai_help(self) -> None:
         QMessageBox.information(self, "Title, description, and tags", AI_HELP)
 
-    def show_repository(self, repo: Repository | None) -> None:
+    def set_collection(self, collection: Collection | None) -> None:
         self.apply_pending()
-        self._repo = repo
+        self._collection = collection
         self._rel = None
         self._folder = None
-        if repo is None:
+        if collection is None:
             self._show_mode(MODE_NONE)
             return
         self._load_collection()
@@ -354,16 +354,16 @@ class DetailsEditor(QWidget):
         self._rel = None
         self._folder = None
         self._loading = True
-        if self._repo is None:
+        if self._collection is None:
             self._show_mode(MODE_NONE)
             self._loading = False
             return
-        self._collection_name.setText(f"{self._repo.name}\n{self._repo.path}")
+        self._collection_name.setText(f"{self._collection.name}\n{self._collection.path}")
         self._collection_summary.setText(_summary_text(rows or []))
         self._rebuild_collection()
-        self._archive_edit.setText(self._repo.archive_value)
+        self._archive_edit.setText(self._collection.archive_value)
         self._refresh_archive_label()
-        env = media_env_text(self._repo)
+        env = media_env_text(self._collection)
         self._media_env.setPlainText(env if env else "No media.env in this folder.")
         _fit_text_edits(self._collection_edits.values())
         self._media_env.schedule_fit()
@@ -375,7 +375,7 @@ class DetailsEditor(QWidget):
         self._rel = None
         self._folder = folder
         self._loading = True
-        path = self._repo.path / folder if self._repo is not None else folder
+        path = self._collection.path / folder if self._collection is not None else folder
         self._folder_name.setText(f"{folder}\n{path}")
         items = rows or []
         self._folder_summary.setText(_summary_text(items))
@@ -394,19 +394,19 @@ class DetailsEditor(QWidget):
         self._rel = rel
         self._folder = None
         self._loading = True
-        if self._repo is None or rel is None:
+        if self._collection is None or rel is None:
             self._clear_entry()
             self._show_mode(MODE_NONE)
             self._loading = False
             return
         self._rel_label.setText(rel)
         self._findings.setText("\n".join(findings or []) or "ok")
-        video_exists = (self._repo.path / rel).is_file()
-        values = entry_values(self._repo, rel) if rel in self._repo.folder.entries else {}
+        video_exists = (self._collection.path / rel).is_file()
+        values = entry_values(self._collection, rel) if rel in self._collection.folder.entries else {}
         archived = (not video_exists) and bool(values.get("archived"))
-        in_manifest = rel in self._repo.folder.entries
+        in_manifest = rel in self._collection.folder.entries
         missing_slot = (not video_exists) and in_manifest
-        has_archive = archive_ready(self._repo)
+        has_archive = archive_ready(self._collection)
         self._archive_button.setVisible(video_exists and has_archive)
         self._unarchive_button.setVisible(archived and has_archive)
         self._replace_button.setText("Add Video…" if missing_slot else "Replace Video…")
@@ -414,8 +414,8 @@ class DetailsEditor(QWidget):
         self._metadata_button.setVisible(video_exists and in_manifest)
         self._captions_button.setVisible(video_exists and in_manifest)
         self._ai_button.setVisible(video_exists and in_manifest)
-        self._ai_button.setEnabled(transcript_path(self._repo, rel).is_file())
-        if rel not in self._repo.folder.entries:
+        self._ai_button.setEnabled(transcript_path(self._collection, rel).is_file())
+        if rel not in self._collection.folder.entries:
             self._clear_entry(keep_path=True)
             self._findings.setText("Not in media.yaml. Add it to edit metadata.")
             self._archive_button.setVisible(video_exists and has_archive)
@@ -427,18 +427,18 @@ class DetailsEditor(QWidget):
             self._show_mode(MODE_ITEM)
             self._loading = False
             return
-        values = entry_values(self._repo, rel)
+        values = entry_values(self._collection, rel)
         for key, widget in self._entry_edits.items():
             widget.setEnabled(True)
             _set_text(widget, _display(values.get(key)))
-        self._rebuild_extra(extra_entry_fields(self._repo, rel))
+        self._rebuild_extra(extra_entry_fields(self._collection, rel))
         _fit_text_edits(self._entry_edits.values())
         _fit_text_edits(self._extra_entry_edits.values())
         self._show_mode(MODE_ITEM)
         self._loading = False
 
     def apply_pending(self) -> None:
-        if self._loading or self._repo is None:
+        if self._loading or self._collection is None:
             return
         if self._mode == MODE_COLLECTION:
             self._collection_changed()
@@ -462,10 +462,10 @@ class DetailsEditor(QWidget):
         while self._collection_form.rowCount():
             self._collection_form.removeRow(0)
         self._collection_edits = {}
-        if self._repo is None:
+        if self._collection is None:
             return
-        values = collection_values(self._repo)
-        for key in visible_collection_keys(self._repo):
+        values = collection_values(self._collection)
+        for key in visible_collection_keys(self._collection):
             if key in LONG_COLLECTION_FIELDS:
                 widget: QLineEdit | QPlainTextEdit = FitPlainTextEdit()
                 widget.textChanged.connect(self._collection_changed)
@@ -513,10 +513,10 @@ class DetailsEditor(QWidget):
             self._extra_form.addRow(key, edit)
 
     def _collection_changed(self) -> None:
-        if self._loading or self._repo is None or self._mode != MODE_COLLECTION:
+        if self._loading or self._collection is None or self._mode != MODE_COLLECTION:
             return
         dirty = False
-        current = collection_values(self._repo)
+        current = collection_values(self._collection)
         for key, widget in self._collection_edits.items():
             text = _get_text(widget)
             previous = current.get(key, "")
@@ -527,30 +527,30 @@ class DetailsEditor(QWidget):
             )
             if same:
                 continue
-            set_collection_field(self._repo, key, text)
+            set_collection_field(self._collection, key, text)
             dirty = True
         if dirty:
             self.changed.emit()
 
     def _archive_changed(self) -> None:
-        if self._loading or self._repo is None or self._mode != MODE_COLLECTION:
+        if self._loading or self._collection is None or self._mode != MODE_COLLECTION:
             return
         text = self._archive_edit.text().strip()
-        if text == self._repo.archive_value:
+        if text == self._collection.archive_value:
             self._refresh_archive_label()
             return
-        set_media_archive(self._repo, text)
+        set_media_archive(self._collection, text)
         self._refresh_archive_label()
         self.changed.emit()
 
     def _choose_archive(self) -> None:
-        if self._repo is None:
+        if self._collection is None:
             return
-        start = archive_root(self._repo)
+        start = archive_root(self._collection)
         chosen = QFileDialog.getExistingDirectory(
             self,
             "Archive folder",
-            str(start if start is not None else self._repo.path.parent),
+            str(start if start is not None else self._collection.path.parent),
         )
         if not chosen:
             return
@@ -558,10 +558,10 @@ class DetailsEditor(QWidget):
         self._archive_changed()
 
     def _refresh_archive_label(self) -> None:
-        if self._repo is None:
+        if self._collection is None:
             self._archive_resolved.setText("")
             return
-        root = archive_root(self._repo)
+        root = archive_root(self._collection)
         if root is None:
             self._archive_resolved.setText("No archive folder set.")
             return
@@ -569,12 +569,12 @@ class DetailsEditor(QWidget):
         self._archive_resolved.setText(f"{root}\n{exists}")
 
     def _entry_changed(self) -> None:
-        if self._loading or self._repo is None or self._rel is None or self._mode != MODE_ITEM:
+        if self._loading or self._collection is None or self._rel is None or self._mode != MODE_ITEM:
             return
-        if self._rel not in self._repo.folder.entries:
+        if self._rel not in self._collection.folder.entries:
             return
         dirty = False
-        values = entry_values(self._repo, self._rel)
+        values = entry_values(self._collection, self._rel)
         for key, widget in self._entry_edits.items():
             if key in COMPUTED_ENTRY_FIELDS:
                 continue
@@ -585,15 +585,15 @@ class DetailsEditor(QWidget):
                     continue
             elif text == previous:
                 continue
-            set_entry_field(self._repo, self._rel, key, text)
+            set_entry_field(self._collection, self._rel, key, text)
             dirty = True
-        extras = extra_entry_fields(self._repo, self._rel)
+        extras = extra_entry_fields(self._collection, self._rel)
         for key, widget in self._extra_entry_edits.items():
             text = _get_text(widget)
             previous = _display(extras.get(key))
             if _norm_block(text) == _norm_block(previous):
                 continue
-            set_entry_field(self._repo, self._rel, key, text)
+            set_entry_field(self._collection, self._rel, key, text)
             dirty = True
         if dirty:
             self.changed.emit()

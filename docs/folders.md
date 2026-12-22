@@ -59,7 +59,7 @@ tv-media
 
 `tv check` is the pre-upload look at the folder. It compares `media.yaml` with the files, probes each video with `ffprobe`, and reads the first lines of every `.vtt` and `.srt`. A JPEG renamed to `.mov` is a failure. A caption file that does not look like WebVTT or SRT is a failure. The summary counts how many files passed those probes. Check in `tv-media` runs the same checks. Run Check right before upload.
 
-Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` stays in `media.yaml`. A new shell needs `source` again. A path on the command line overrides `MEDIA_ROOT`.
+`tv new` writes that file for a new collection. `course_hint` stays in `media.yaml`. A new shell needs `source` again. A path on the command line overrides `MEDIA_ROOT`.
 
 `LLAMA_MODEL` in the same file points `tv describe` at a GGUF. When it is unset, a single `.gguf` in `~/models` is used.
 
@@ -67,29 +67,31 @@ Copy that file for the next collection and change `MEDIA_ROOT`. `course_hint` st
 
 ## A new collection
 
-Make the collection folder. Videos can sit in that folder or in subfolders. `captions/` and `whisper/` can wait: `tv captions` creates `captions/`, and `whisper/` is only needed when this collection has its own vocabulary or replacements.
+Create the collection with `tv new`, or with File → New Collection in `tv-media`. That makes the folder, writes `media.env`, and writes a starter `media.yaml`. Videos can sit in that folder or in subfolders. `captions/` and `whisper/` can wait: `tv captions` creates `captions/`, and `whisper/` is only needed when this collection has its own vocabulary or replacements.
 
 ```bash
-mkdir -p /path/to/pyfree-media
+tv new /path/to/pyfree-media
 cd /path/to/pyfree-media
+source ./media.env
 ```
 
-If the desktop app will archive retired videos, also make that collection's archive folder. Several collections can share one `media-archive` folder, with a subdirectory for each collection:
+`tv new` refuses a folder that already has `media.env`. An existing folder of videos with no `media.env` can be adopted: the videos stay put, and an existing `media.yaml` is left alone. File → New Collection asks for the collection name and the parent folder, then opens the new collection.
+
+If the desktop app will archive retired videos, also make that collection's archive folder and set `MEDIA_ARCHIVE`. Several collections can share one `media-archive` folder, with a subdirectory for each collection:
 
 ```bash
 mkdir -p /path/to/media-archive/pyfree-archive
 ```
 
-Write `media.env` in the collection folder. Change `MEDIA_ROOT` to this folder. Set `TSUGI_MEDIA` to the tsugi-media checkout. Leave `MEDIA_ARCHIVE` commented out until you want Archive in `tv-media`.
+`tv new` writes `media.env` like this. `MEDIA_ROOT` is this folder. `TSUGI_MEDIA` is the tsugi-media checkout. `MEDIA_ARCHIVE` stays unset until you want Archive in `tv-media`.
 
 ```bash
 # Source from this folder before running tv or tv-media:
 #   source ./media.env
 
 export MEDIA_ROOT="/path/to/pyfree-media"
-export TSUGI_MEDIA="$HOME/htdocs/tsugi-media"
+export TSUGI_MEDIA="/path/to/tsugi-media"
 export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"
-# export MEDIA_ARCHIVE="/path/to/media-archive/pyfree-archive"
 
 PWD_NOW="$(pwd -P)"
 
@@ -110,7 +112,7 @@ esac
 echo "media.env: ready (pwd=$PWD_NOW); run tv help for commands"
 ```
 
-`media.yaml` does not have to exist yet. Drop the videos in, source `media.env`, then build the catalog and the captions. `tv-media` can open the folder before `media.yaml` is written; Save creates the file after you add entries.
+Drop the videos in, source `media.env`, then build the catalog and the captions.
 
 ```bash
 source ./media.env

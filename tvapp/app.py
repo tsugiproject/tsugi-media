@@ -45,5 +45,5 @@ def main(argv: list[str] | None = None) -> int:
     if start is not None:
         window.open_path(start)
     else:
-        window.open_last_repository()
+        window.open_last_collection()
     return app.exec()

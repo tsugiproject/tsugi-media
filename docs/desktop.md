@@ -2,7 +2,7 @@
 
 A native window for one local media collection: the videos, `media.yaml`, and captions. It uses the same folder layout and the same `media.yaml` format as `tv`. It does not invent a new manifest.
 
-The window opens a repository, shows the inventory, lets you edit metadata, and saves `media.yaml` safely. Save stays disabled until something needs writing. Archive moves a video and its captions into the folder named by `MEDIA_ARCHIVE`, such as `../media-archive/py4e-archive`, then writes `media.yaml`. It does not transcribe, draft titles, or upload.
+The window opens a collection, shows the inventory, lets you edit metadata, and saves `media.yaml` safely. Save stays disabled until something needs writing. Archive moves a video and its captions into the folder named by `MEDIA_ARCHIVE`, such as `../media-archive/py4e-archive`, then writes `media.yaml`. It does not transcribe, draft titles, or upload.
 
 ## Install
 
@@ -43,9 +43,9 @@ Pass a collection folder to open it on start:
 bin/tv-media /path/to/SX64-2026-Fall-Media
 ```
 
-A path on the command line wins. Otherwise the app opens `$MEDIA_ROOT` when that is set. If neither is set, it reopens the last repository. The app remembers recent repositories and window size in Qt settings. Paths are not hardcoded.
+A path on the command line wins. Otherwise the app opens `$MEDIA_ROOT` when that is set. If neither is set, it reopens the last collection. The app remembers recent collections and window size in Qt settings. Paths are not hardcoded.
 
-Open a folder with File → Open Repository. If you pick a subfolder, the app walks up until it finds `media.yaml`. A folder of videos with no manifest yet still opens; Save writes `media.yaml` after you add entries. The window shows Loading… while the folder is read and each video is probed.
+Create a collection with File → New Collection. That asks for the collection name and the parent folder, writes `media.env` and a starter `media.yaml`, then opens the new folder. A folder that already has `media.env` is refused; open that one instead. Open a folder with File → Open Collection. If you pick a subfolder, the app walks up until it finds `media.yaml`. A folder of videos with no manifest yet still opens; Save writes `media.yaml` after you add entries. The window shows Loading… while the folder is read and each video is probed.
 
 ## What the window shows
 
@@ -91,7 +91,7 @@ Before a write the app checks logical keys and the document shape. The file is r
 ## Tests
 
 ```bash
-.venv/bin/python -m unittest tests.test_repository
+.venv/bin/python -m unittest tests.test_collection
 ```
 
 The tests use temporary folders. They do not open a real course collection.
