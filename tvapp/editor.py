@@ -28,6 +28,7 @@ from tvutil.repository import (
     ENTRY_BLOCK_FIELDS,
     MediaItem,
     Repository,
+    archive_ready,
     archive_root,
     transcript_path,
     collection_values,
@@ -102,6 +103,10 @@ class DetailsEditor(QWidget):
     archive_requested = Signal()
     unarchive_requested = Signal()
     replace_requested = Signal()
+    add_folder_requested = Signal()
+    add_file_requested = Signal()
+    delete_folder_requested = Signal()
+    delete_file_requested = Signal()
     metadata_requested = Signal()
     captions_requested = Signal()
     ai_text_requested = Signal()
@@ -156,6 +161,15 @@ class DetailsEditor(QWidget):
         self._collection_summary = QLabel("")
         self._collection_summary.setWordWrap(True)
         layout.addWidget(self._collection_summary)
+        collection_actions = QHBoxLayout()
+        self._add_folder_button = QPushButton("Add Folder…")
+        self._add_folder_button.clicked.connect(self.add_folder_requested.emit)
+        self._add_file_button = QPushButton("Add File…")
+        self._add_file_button.clicked.connect(self.add_file_requested.emit)
+        collection_actions.addWidget(self._add_folder_button)
+        collection_actions.addWidget(self._add_file_button)
+        collection_actions.addStretch(1)
+        layout.addLayout(collection_actions)
 
         self._collection_box = QGroupBox("media.yaml")
         collection_layout = QVBoxLayout(self._collection_box)
@@ -211,6 +225,15 @@ class DetailsEditor(QWidget):
         self._folder_summary = QLabel("")
         self._folder_summary.setWordWrap(True)
         layout.addWidget(self._folder_summary)
+        folder_actions = QHBoxLayout()
+        self._folder_add_file_button = QPushButton("Add File…")
+        self._folder_add_file_button.clicked.connect(self.add_file_requested.emit)
+        self._delete_folder_button = QPushButton("Delete Folder…")
+        self._delete_folder_button.clicked.connect(self.delete_folder_requested.emit)
+        folder_actions.addWidget(self._folder_add_file_button)
+        folder_actions.addWidget(self._delete_folder_button)
+        folder_actions.addStretch(1)
+        layout.addLayout(folder_actions)
         files_box = QGroupBox("Videos in this folder")
         files_layout = QVBoxLayout(files_box)
         self._folder_files = QListWidget()
@@ -248,12 +271,15 @@ class DetailsEditor(QWidget):
         self._captions_button.clicked.connect(self.captions_requested.emit)
         self._ai_button = QPushButton("Generate AI Text")
         self._ai_button.clicked.connect(self.ai_text_requested.emit)
+        self._delete_file_button = QPushButton("Delete File…")
+        self._delete_file_button.clicked.connect(self.delete_file_requested.emit)
         action_layout.addWidget(self._unarchive_button)
         action_layout.addWidget(self._replace_button)
         action_layout.addWidget(self._metadata_button)
         action_layout.addWidget(self._captions_button)
         action_layout.addWidget(self._ai_button)
         action_layout.addWidget(self._archive_button)
+        action_layout.addWidget(self._delete_file_button)
         action_layout.addStretch(1)
         item_form.addRow(action_row)
         self._item_form = item_form
@@ -379,12 +405,12 @@ class DetailsEditor(QWidget):
         values = entry_values(self._repo, rel) if rel in self._repo.folder.entries else {}
         archived = (not video_exists) and bool(values.get("archived"))
         in_manifest = rel in self._repo.folder.entries
-        missing_slot = (not video_exists) and in_manifest and not archived
-        has_archive = archive_root(self._repo) is not None
+        missing_slot = (not video_exists) and in_manifest
+        has_archive = archive_ready(self._repo)
         self._archive_button.setVisible(video_exists and has_archive)
-        self._unarchive_button.setVisible(archived)
+        self._unarchive_button.setVisible(archived and has_archive)
         self._replace_button.setText("Add Video…" if missing_slot else "Replace Video…")
-        self._replace_button.setVisible(archived or missing_slot)
+        self._replace_button.setVisible((video_exists and in_manifest) or missing_slot)
         self._metadata_button.setVisible(video_exists and in_manifest)
         self._captions_button.setVisible(video_exists and in_manifest)
         self._ai_button.setVisible(video_exists and in_manifest)
@@ -539,7 +565,7 @@ class DetailsEditor(QWidget):
         if root is None:
             self._archive_resolved.setText("No archive folder set.")
             return
-        exists = "exists" if root.is_dir() else "will be created on the first archive"
+        exists = "exists" if root.is_dir() else "folder is missing"
         self._archive_resolved.setText(f"{root}\n{exists}")
 
     def _entry_changed(self) -> None:

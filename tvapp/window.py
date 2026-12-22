@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -39,7 +40,13 @@ from tvutil.repository import (
     RepositoryError,
     accept_replacements,
     add_discovered,
+    add_folder,
+    add_video_file,
     archive_item,
+    delete_folder,
+    delete_video,
+    folders_in,
+    archive_ready,
     archive_root,
     unarchive_item,
     check_report,
@@ -95,6 +102,8 @@ class MainWindow(QMainWindow):
         self._validate_result: tuple[list[str], list[str], list[str]] | None = None
         self._open_result: tuple[Repository, list[MediaItem], bool] | None = None
         self._opening = False
+        self._job_select: list[str] | None = None
+        self._job_fail_title: str | None = None
         self._help: ManualDialog | None = None
         self._filling = False
         self._expanded: set[str] = set()
@@ -134,6 +143,18 @@ class MainWindow(QMainWindow):
 
         self.act_add_all = QAction("Add All Discovered", self)
         self.act_add_all.triggered.connect(self.add_all_discovered)
+
+        self.act_add_folder = QAction("Add Folder…", self)
+        self.act_add_folder.triggered.connect(self.add_folder_selected)
+
+        self.act_add_file = QAction("Add File…", self)
+        self.act_add_file.triggered.connect(self.add_file_selected)
+
+        self.act_delete_folder = QAction("Delete Folder…", self)
+        self.act_delete_folder.triggered.connect(self.delete_folder_selected)
+
+        self.act_delete_file = QAction("Delete File…", self)
+        self.act_delete_file.triggered.connect(self.delete_file_selected)
 
         self.act_archive = QAction("Archive Video…", self)
         self.act_archive.triggered.connect(self.archive_selected)
@@ -203,6 +224,10 @@ class MainWindow(QMainWindow):
         media_menu.addSeparator()
         media_menu.addAction(self.act_add)
         media_menu.addAction(self.act_add_all)
+        media_menu.addAction(self.act_add_folder)
+        media_menu.addAction(self.act_add_file)
+        media_menu.addAction(self.act_delete_folder)
+        media_menu.addAction(self.act_delete_file)
         media_menu.addAction(self.act_unarchive)
         media_menu.addAction(self.act_replace)
         media_menu.addAction(self.act_metadata)
@@ -299,6 +324,10 @@ class MainWindow(QMainWindow):
         self.editor.metadata_requested.connect(self.refresh_selected_metadata)
         self.editor.captions_requested.connect(self.make_selected_captions)
         self.editor.ai_text_requested.connect(self.generate_selected_ai_text)
+        self.editor.add_folder_requested.connect(self.add_folder_selected)
+        self.editor.add_file_requested.connect(self.add_file_selected)
+        self.editor.delete_folder_requested.connect(self.delete_folder_selected)
+        self.editor.delete_file_requested.connect(self.delete_file_selected)
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.addWidget(self.tree)
@@ -538,8 +567,142 @@ class MainWindow(QMainWindow):
         added = sum(1 for line in notes if line.startswith("add "))
         self.statusBar().showMessage(f"Added {added} to the manifest. Save to write media.yaml.")
 
+    def add_folder_selected(self) -> None:
+        if self.repo is None:
+            return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
+        if not self._collection_selected():
+            self.statusBar().showMessage("Select the collection to add a folder")
+            return
+        name, ok = QInputDialog.getText(self, "Add folder", "Folder name:")
+        if not ok:
+            return
+        self.editor.apply_pending()
+        try:
+            folder = add_folder(self.repo, name)
+        except (ArchiveError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot add folder", str(exc))
+            return
+        self.reload_table(select=[folder], reveal=True)
+        self._update_chrome()
+        self.statusBar().showMessage(f"Added folder {folder}")
+
+    def add_file_selected(self) -> None:
+        if self.repo is None:
+            return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
+        folder = self._add_file_folder()
+        if folder is None:
+            self.statusBar().showMessage("Select the collection or a folder to add a file")
+            return
+        chosen, _filter = QFileDialog.getOpenFileName(
+            self,
+            "Add file",
+            str(Path.home()),
+            "Video files (*.mp4 *.m4v *.mov *.webm *.mkv *.avi *.mpg *.mpeg);;All files (*)",
+        )
+        if not chosen:
+            return
+        source = Path(chosen)
+        dest = source.name if folder == "" else f"{folder}/{source.name}"
+        where = "this collection" if folder == "" else folder
+        if not self._ask(
+            "Add file",
+            f"Copy {source.name} into {where} as {dest}?\n\n"
+            "The source file is left where it is. A media.yaml entry is written for the new video.",
+        ):
+            return
+        repo = self.repo
+
+        def work() -> str:
+            rel = add_video_file(repo, source, folder=folder)
+            self._job_select = [rel]
+            return f"Added {rel}. Saved media.yaml."
+
+        self._job_select = [dest]
+        self._job_fail_title = "Cannot add file"
+        label = f"Adding {dest}…"
+        self.statusBar().showMessage(label)
+        self._start_job(label, work)
+
+    def delete_folder_selected(self) -> None:
+        if self.repo is None:
+            return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
+        folder = self._selected_folder()
+        if folder is None:
+            self.statusBar().showMessage("Select a folder to delete")
+            return
+        videos = [row.rel for row in self.rows if row.rel == folder or row.rel.startswith(folder + "/")]
+        warning = (
+            f"Delete folder {folder}?\n\n"
+            f"This removes the folder, {len(videos)} video{'s' if len(videos) != 1 else ''}, "
+            "their captions, and their media.yaml entries.\n\n"
+            "This cannot be undone. Type I am sure to continue."
+        )
+        if not self._confirm_sure("Delete folder", warning):
+            return
+        self.editor.apply_pending()
+        repo = self.repo
+        parent = str(Path(folder).parent).replace("\\", "/")
+        select = COLLECTION_REL if parent in ("", ".") else parent
+
+        def work() -> str:
+            delete_folder(repo, folder)
+            return f"Deleted folder {folder}. Saved media.yaml."
+
+        self._job_select = [select]
+        self._job_fail_title = "Cannot delete folder"
+        label = f"Deleting {folder}…"
+        self.statusBar().showMessage(label)
+        self._start_job(label, work)
+
+    def delete_file_selected(self) -> None:
+        if self.repo is None:
+            return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
+        item = self._current_item()
+        if item is None:
+            self.statusBar().showMessage("Select a video to delete")
+            return
+        warning = (
+            f"Delete {item.rel}?\n\n"
+            "This removes the video file, its captions, and its media.yaml entry.\n"
+            f"Title: {item.title or '(none)'}\n"
+            f"Logical key: {item.logical_key or '(none)'}\n\n"
+            "This cannot be undone. Type I am sure to continue."
+        )
+        if not self._confirm_sure("Delete file", warning):
+            return
+        self.editor.apply_pending()
+        repo = self.repo
+        rel = item.rel
+        parent = str(Path(rel).parent).replace("\\", "/")
+        select = COLLECTION_REL if parent in ("", ".") else parent
+
+        def work() -> str:
+            delete_video(repo, rel)
+            return f"Deleted {rel}. Saved media.yaml."
+
+        self._job_select = [select]
+        self._job_fail_title = "Cannot delete file"
+        label = f"Deleting {rel}…"
+        self.statusBar().showMessage(label)
+        self._start_job(label, work)
+
     def archive_selected(self) -> None:
         if self.repo is None:
+            return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
             return
         item = self._current_item()
         if item is None:
@@ -549,12 +712,11 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Archive", f"{item.rel} is not in the folder.")
             return
         self.editor.apply_pending()
-        root = archive_root(self.repo)
-        if root is None:
+        if not archive_ready(self.repo):
             QMessageBox.warning(
                 self,
                 "Archive folder missing",
-                "Set MEDIA_ARCHIVE on the collection page first.",
+                "Set MEDIA_ARCHIVE on the collection page, and make that folder first.",
             )
             return
         if not self._ask(
@@ -562,17 +724,24 @@ class MainWindow(QMainWindow):
             f"Are you sure you want to archive {item.rel}?",
         ):
             return
-        try:
-            moved = archive_item(self.repo, item.rel)
-        except (ArchiveError, ManifestConflict, ManifestInvalid, OSError) as exc:
-            QMessageBox.warning(self, "Cannot archive", str(exc))
-            return
-        self.reload_table(select=[item.rel], reveal=False)
-        self._update_chrome()
-        self.statusBar().showMessage(f"Archived {item.rel} to {moved.video}. Saved media.yaml.")
+        repo = self.repo
+        rel = item.rel
+
+        def work() -> str:
+            moved = archive_item(repo, rel)
+            return f"Archived {rel} to {moved.video}. Saved media.yaml."
+
+        self._job_select = [rel]
+        self._job_fail_title = "Cannot archive"
+        label = f"Archiving {rel}…"
+        self.statusBar().showMessage(label)
+        self._start_job(label, work)
 
     def unarchive_selected(self) -> None:
         if self.repo is None:
+            return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
             return
         item = self._current_item()
         if item is None:
@@ -581,6 +750,13 @@ class MainWindow(QMainWindow):
         if item.video_status != "archived":
             QMessageBox.information(self, "Unarchive", f"{item.rel} is not an archived slot.")
             return
+        if not archive_ready(self.repo):
+            QMessageBox.warning(
+                self,
+                "Archive folder missing",
+                "Set MEDIA_ARCHIVE on the collection page, and make that folder first.",
+            )
+            return
         self.editor.apply_pending()
         if not self._ask(
             "Unarchive video",
@@ -588,25 +764,33 @@ class MainWindow(QMainWindow):
             "The live file names come back, and the archived mark is cleared in media.yaml.",
         ):
             return
-        try:
-            restored = unarchive_item(self.repo, item.rel)
-        except (ArchiveError, ManifestConflict, ManifestInvalid, OSError) as exc:
-            QMessageBox.warning(self, "Cannot unarchive", str(exc))
-            return
-        self.reload_table(select=[item.rel], reveal=False)
-        self._update_chrome()
-        self.statusBar().showMessage(f"Restored {restored.video}. Saved media.yaml.")
+        repo = self.repo
+        rel = item.rel
+
+        def work() -> str:
+            restored = unarchive_item(repo, rel)
+            return f"Restored {restored.video}. Saved media.yaml."
+
+        self._job_select = [rel]
+        self._job_fail_title = "Cannot unarchive"
+        label = f"Unarchiving {rel}…"
+        self.statusBar().showMessage(label)
+        self._start_job(label, work)
 
     def replace_selected(self) -> None:
         if self.repo is None:
             return
+        if self._job is not None:
+            self.statusBar().showMessage("Wait for the current job to finish")
+            return
         item = self._current_item()
         if item is None:
-            self.statusBar().showMessage("Select an archived video to replace")
+            self.statusBar().showMessage("Select a video to replace")
             return
-        adding = item.in_manifest and not item.video_exists and item.video_status != "archived"
-        if item.video_status != "archived" and not adding:
-            QMessageBox.information(self, "Replace", f"{item.rel} already has a video file.")
+        adding = item.in_manifest and not item.video_exists
+        replacing = item.in_manifest and item.video_exists
+        if not adding and not replacing:
+            QMessageBox.information(self, "Replace", f"{item.rel} is not in media.yaml.")
             return
         verb = "Add" if adding else "Replace"
         self.editor.apply_pending()
@@ -622,31 +806,41 @@ class MainWindow(QMainWindow):
         former, original = replacement_destinations(item.rel, source)
         if former != original:
             dest_name = self._choose_replace_name(
-                source.name, Path(item.rel).name, former, original, adding=adding
+                source.name,
+                Path(item.rel).name,
+                former,
+                original,
+                adding=adding,
+                replacing=replacing,
             )
             if dest_name is None:
                 return
         else:
             dest_name = former
+            live_note = f"The current file {item.rel} is replaced. " if replacing else ""
             if not self._ask(
                 f"{verb} video",
                 f"Copy {source.name} into this collection as {dest_name}?\n\n"
+                f"{live_note}"
                 "The media.yaml entry stays: title, logical key, and description are kept. "
                 "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
                 "The source file is left where it is.",
             ):
                 return
-        try:
-            dest_rel = replace_archived(self.repo, item.rel, source, dest_rel=dest_name)
-        except (ArchiveError, ManifestConflict, ManifestInvalid, OSError) as exc:
-            QMessageBox.warning(self, "Cannot replace", str(exc))
-            return
-        self.reload_table(select=[dest_rel], reveal=False)
-        self._update_chrome()
-        done = "Added" if adding else "Replaced"
-        self.statusBar().showMessage(
-            f"{done} {item.rel} as {dest_rel}. Metadata refreshed. Saved media.yaml."
-        )
+        repo = self.repo
+        rel = item.rel
+
+        def work() -> str:
+            dest_rel = replace_archived(repo, rel, source, dest_rel=dest_name)
+            self._job_select = [dest_rel]
+            done = "Added" if adding else "Replaced"
+            return f"{done} {rel} as {dest_rel}. Metadata refreshed. Saved media.yaml."
+
+        self._job_select = [dest_name]
+        self._job_fail_title = "Cannot add" if adding else "Cannot replace"
+        label = f"Adding {rel}…" if adding else f"Replacing {rel}…"
+        self.statusBar().showMessage(label)
+        self._start_job(label, work)
 
     def refresh_selected_metadata(self) -> None:
         item = self._selected_live_item("Select a video to refresh metadata")
@@ -883,6 +1077,9 @@ class MainWindow(QMainWindow):
                 root.addChild(item)
             else:
                 parent.addChild(item)
+        if not self.search.text().strip() and self.filter.currentText() == "All":
+            for folder in folders_in(self.repo):
+                self._folder_item(folders, folder, root)
         self._label_folders(folders, rows)
         self._label_collection(root, rows)
         self.tree.sortItems(0, Qt.AscendingOrder)
@@ -893,7 +1090,7 @@ class MainWindow(QMainWindow):
         else:
             self._restore_expanded()
         if select:
-            self._select_rel(select[0], expand=reveal)
+            self._select_tree_path(select[0], expand=reveal)
         elif self.tree.topLevelItemCount():
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
         self._filling = False
@@ -1043,6 +1240,10 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_reveal)
         menu.addSeparator()
         menu.addAction(self.act_add)
+        menu.addAction(self.act_add_folder)
+        menu.addAction(self.act_add_file)
+        menu.addAction(self.act_delete_folder)
+        menu.addAction(self.act_delete_file)
         menu.addAction(self.act_unarchive)
         menu.addAction(self.act_replace)
         menu.addAction(self.act_metadata)
@@ -1082,6 +1283,15 @@ class MainWindow(QMainWindow):
         rel = current.data(0, ROLE_REL)
         return str(rel) if rel else None
 
+    def _collection_selected(self) -> bool:
+        current = self.tree.currentItem()
+        return current is not None and current.data(0, ROLE_KIND) == KIND_COLLECTION
+
+    def _add_file_folder(self) -> str | None:
+        if self._collection_selected():
+            return ""
+        return self._selected_folder()
+
     def _selected_rels(self) -> list[str]:
         rels: list[str] = []
         for item in self.tree.selectedItems():
@@ -1096,13 +1306,30 @@ class MainWindow(QMainWindow):
         return rels
 
     def _select_rel(self, rel: str, *, expand: bool = True) -> None:
+        self._select_tree_path(rel, expand=expand, kinds=(KIND_FILE,))
+
+    def _select_tree_path(
+        self,
+        rel: str,
+        *,
+        expand: bool = True,
+        kinds: tuple[str, ...] = (KIND_FILE, KIND_FOLDER, KIND_COLLECTION),
+    ) -> None:
+        wanted = COLLECTION_REL if rel in ("", COLLECTION_REL) else rel
         for item in _walk_items(self.tree):
-            if item.data(0, ROLE_KIND) == KIND_FILE and item.data(0, ROLE_REL) == rel:
+            kind = item.data(0, ROLE_KIND)
+            if kind not in kinds:
+                continue
+            if kind == KIND_COLLECTION and wanted == COLLECTION_REL:
+                self.tree.setCurrentItem(item)
+                return
+            if item.data(0, ROLE_REL) == wanted:
                 if expand:
                     parent = item.parent()
                     while parent is not None:
                         parent.setExpanded(True)
                         parent = parent.parent()
+                    item.setExpanded(True)
                 self.tree.setCurrentItem(item)
                 return
 
@@ -1165,6 +1392,10 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(self, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         return answer == QMessageBox.Yes
 
+    def _confirm_sure(self, title: str, text: str) -> bool:
+        typed, ok = QInputDialog.getText(self, title, text)
+        return bool(ok) and typed.strip() == "I am sure"
+
     def _choose_replace_name(
         self,
         source_name: str,
@@ -1173,6 +1404,7 @@ class MainWindow(QMainWindow):
         original: str,
         *,
         adding: bool = False,
+        replacing: bool = False,
     ) -> str | None:
         box = QMessageBox(self)
         box.setWindowTitle("Add video" if adding else "Replace video")
@@ -1180,7 +1412,9 @@ class MainWindow(QMainWindow):
             f"{source_name} does not match the former name {old_name}.\n\n"
             "Which name should the file have in this collection?"
         )
+        live_note = f"The current file {old_name} is replaced. " if replacing else ""
         box.setInformativeText(
+            f"{live_note}"
             "The media.yaml entry stays: title, logical key, and description are kept. "
             "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
             "The source file is left where it is."
@@ -1301,8 +1535,10 @@ class MainWindow(QMainWindow):
                 repo, rows, remember = opened
                 self._set_repo(repo, remember=remember, rows=rows)
             return
-        selected = self._selected_rels()
-        self.reload_table(select=selected[:1], reveal=False)
+        selected = self._job_select or self._selected_rels()[:1]
+        self._job_select = None
+        self._job_fail_title = None
+        self.reload_table(select=selected, reveal=False)
         item = self._current_item()
         if item is not None:
             self.editor.show_item(item.rel, item.findings, apply=False)
@@ -1315,11 +1551,14 @@ class MainWindow(QMainWindow):
 
     def _job_failed(self, message: str) -> None:
         opening = self._opening
+        fail_title = self._job_fail_title
         self._opening = False
         self._open_result = None
         self._validate_result = None
+        self._job_select = None
+        self._job_fail_title = None
         self._clear_job()
-        title = "Cannot open repository" if opening else "Could not finish"
+        title = "Cannot open repository" if opening else (fail_title or "Could not finish")
         QMessageBox.warning(self, title, message)
         self._update_chrome()
 
@@ -1343,20 +1582,32 @@ class MainWindow(QMainWindow):
         item = self._current_item()
         has_repo = self.repo is not None
         self.act_add.setEnabled(self._can_add_to_manifest())
-        has_archive = has_repo and archive_root(self.repo) is not None
+        busy = self._job is not None
+        collection = has_repo and self._collection_selected()
+        folder = self._selected_folder()
+        self.act_add_folder.setEnabled(collection and not busy)
+        self.act_add_file.setEnabled(has_repo and (collection or folder is not None) and not busy)
+        self.act_delete_folder.setEnabled(folder is not None and not busy)
+        self.act_delete_file.setEnabled(item is not None and not busy)
+        self.editor._add_folder_button.setEnabled(not busy)
+        self.editor._add_file_button.setEnabled(not busy)
+        self.editor._folder_add_file_button.setEnabled(not busy)
+        self.editor._delete_folder_button.setEnabled(not busy)
+        self.editor._delete_file_button.setEnabled(not busy)
+        has_archive = has_repo and archive_ready(self.repo)
         self.act_archive.setVisible(has_archive)
-        self.act_archive.setEnabled(has_archive and item is not None and item.video_exists)
-        adding = (
-            item is not None
-            and item.in_manifest
-            and not item.video_exists
-            and item.video_status != "archived"
+        self.act_archive.setEnabled(has_archive and item is not None and item.video_exists and not busy)
+        adding = item is not None and item.in_manifest and not item.video_exists
+        replacing = item is not None and item.in_manifest and item.video_exists
+        self.act_unarchive.setVisible(has_archive)
+        self.act_unarchive.setEnabled(
+            has_archive and item is not None and item.video_status == "archived" and not busy
         )
-        self.act_unarchive.setEnabled(has_repo and item is not None and item.video_status == "archived")
         self.act_replace.setText("Add Video…" if adding else "Replace Video…")
-        self.act_replace.setEnabled(
-            has_repo and item is not None and (item.video_status == "archived" or adding)
-        )
+        self.act_replace.setEnabled(has_repo and (adding or replacing) and not busy)
+        self.editor._archive_button.setEnabled(not busy)
+        self.editor._unarchive_button.setEnabled(not busy)
+        self.editor._replace_button.setEnabled(not busy)
         live = has_repo and item is not None and item.video_exists and item.in_manifest and self._job is None
         self.act_metadata.setEnabled(live)
         self.act_make_captions.setEnabled(live)

@@ -265,6 +265,7 @@ class ReplaceNameTests(unittest.TestCase):
             incoming.write_bytes(b"replacement mov")
             repo = open_repository(folder)
             set_media_archive(repo, str(archive))
+            archive.mkdir()
             archive_item(repo, "week/intro.m4v", when=date(2026, 12, 19))
             window = MainWindow()
             window.open_path(folder, remember=False)
@@ -275,8 +276,17 @@ class ReplaceNameTests(unittest.TestCase):
             ) as choose:
                 window.replace_selected()
             choose.assert_called_once_with(
-                "lecture.mov", "intro.m4v", "week/intro.mov", "week/lecture.mov", adding=False
+                "lecture.mov",
+                "intro.m4v",
+                "week/intro.mov",
+                "week/lecture.mov",
+                adding=True,
+                replacing=False,
             )
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Adding week/intro.m4v…")
+            _wait_for_job(window, app)
+            self.assertIsNone(window._progress)
             self.assertEqual((folder / "week" / "lecture.mov").read_bytes(), b"replacement mov")
             saved = open_repository(folder)
             self.assertIn("week/lecture.mov", saved.folder.entries)
@@ -314,12 +324,152 @@ class ReplaceNameTests(unittest.TestCase):
                 window, "_choose_replace_name", return_value="missing.mov"
             ) as choose:
                 window.editor._replace_button.click()
-            choose.assert_called_once_with("lecture.mov", "missing.m4v", "missing.mov", "lecture.mov", adding=True)
+            choose.assert_called_once_with(
+                "lecture.mov",
+                "missing.m4v",
+                "missing.mov",
+                "lecture.mov",
+                adding=True,
+                replacing=False,
+            )
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Adding missing.m4v…")
+            _wait_for_job(window, app)
+            self.assertIsNone(window._progress)
             self.assertEqual((folder / "missing.mov").read_bytes(), b"found the file")
             saved = open_repository(folder)
             self.assertEqual(saved.folder.entries["missing.mov"]["title"], "Gone")
             self.assertEqual(saved.folder.entries["missing.mov"]["logical_key"], "missing")
             self.assertEqual(saved.folder.entries["missing.mov"]["size"], len(b"found the file"))
+            window.close()
+
+    def test_video_actions_follow_the_file_and_the_archive_folder(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "course"
+            archive = Path(tmp) / "course-archive"
+            folder.mkdir()
+            _write_sample(folder)
+            window = MainWindow()
+            window.show()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("week/intro.m4v")
+            app.processEvents()
+            self.assertEqual(window.editor._replace_button.text(), "Replace Video…")
+            self.assertFalse(window.editor._replace_button.isHidden())
+            self.assertTrue(window.act_replace.isEnabled())
+            self.assertTrue(window.editor._archive_button.isHidden())
+            self.assertFalse(window.act_archive.isVisible())
+            self.assertFalse(window.act_unarchive.isVisible())
+            window._select_rel("missing.m4v")
+            app.processEvents()
+            self.assertEqual(window.editor._replace_button.text(), "Add Video…")
+            self.assertFalse(window.editor._replace_button.isHidden())
+            self.assertTrue(window.act_replace.isEnabled())
+            repo = open_repository(folder)
+            set_media_archive(repo, str(archive))
+            window.repo.archive_value = str(archive)
+            window._select_rel("missing.m4v")
+            window._select_rel("week/intro.m4v")
+            app.processEvents()
+            self.assertTrue(window.editor._archive_button.isHidden())
+            self.assertFalse(window.act_archive.isVisible())
+            archive.mkdir()
+            window._select_rel("missing.m4v")
+            window._select_rel("week/intro.m4v")
+            app.processEvents()
+            self.assertFalse(window.editor._archive_button.isHidden())
+            self.assertTrue(window.act_archive.isVisible())
+            self.assertTrue(window.act_archive.isEnabled())
+            archive_item(window.repo, "week/intro.m4v", when=date(2026, 12, 19))
+            window.reload_table(select=["week/intro.m4v"], reveal=False)
+            window._select_rel("week/intro.m4v")
+            app.processEvents()
+            self.assertEqual(window.editor._replace_button.text(), "Add Video…")
+            self.assertFalse(window.editor._replace_button.isHidden())
+            self.assertFalse(window.editor._unarchive_button.isHidden())
+            self.assertTrue(window.act_unarchive.isVisible())
+            self.assertTrue(window.act_unarchive.isEnabled())
+            window.close()
+
+    def test_replace_swaps_a_live_video(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            incoming = Path(tmp) / "intro.mov"
+            _write_sample(folder)
+            incoming.write_bytes(b"replacement mov")
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("week/intro.m4v")
+            with patch("tvapp.window.QFileDialog.getOpenFileName", return_value=(str(incoming), "")), patch.object(
+                window, "_ask", return_value=True
+            ):
+                window.replace_selected()
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Replacing week/intro.m4v…")
+            _wait_for_job(window, app)
+            self.assertIsNone(window._progress)
+            self.assertEqual((folder / "week" / "intro.mov").read_bytes(), b"replacement mov")
+            self.assertFalse((folder / "week" / "intro.m4v").exists())
+            saved = open_repository(folder)
+            self.assertEqual(saved.folder.entries["week/intro.mov"]["title"], "Intro")
+            window.close()
+
+    def test_archive_and_unarchive_show_progress(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "course"
+            archive = Path(tmp) / "course-archive"
+            folder.mkdir()
+            archive.mkdir()
+            _write_sample(folder)
+            (folder / "media.env").write_text(f'export MEDIA_ARCHIVE="{archive}"\n', encoding="utf-8")
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("week/intro.m4v")
+            with patch.object(window, "_ask", return_value=True):
+                window.archive_selected()
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Archiving week/intro.m4v…")
+            _wait_for_job(window, app)
+            self.assertIsNone(window._progress)
+            self.assertFalse((folder / "week" / "intro.m4v").exists())
+            window._select_rel("week/intro.m4v")
+            with patch.object(window, "_ask", return_value=True):
+                window.unarchive_selected()
+            self.assertIsNotNone(window._progress)
+            self.assertEqual(window._progress.labelText(), "Unarchiving week/intro.m4v…")
+            _wait_for_job(window, app)
+            self.assertIsNone(window._progress)
+            self.assertTrue((folder / "week" / "intro.m4v").is_file())
             window.close()
 
 
@@ -486,4 +636,64 @@ class ValidateProgressTests(unittest.TestCase):
                 self.assertTrue(info.called or warning.called)
                 shown = (info.call_args or warning.call_args)[0][2]
                 self.assertIn("validated as video", shown)
+            window.close()
+
+
+class FolderFileActionTests(unittest.TestCase):
+    def test_collection_can_add_a_folder_and_delete_needs_i_am_sure(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import ROLE_REL, MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            incoming = Path(tmp) / "clip.mov"
+            _write_sample(folder)
+            incoming.write_bytes(b"clip")
+            window = MainWindow()
+            window.show()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window.tree.setCurrentItem(window.tree.topLevelItem(0))
+            app.processEvents()
+            self.assertTrue(window.act_add_folder.isEnabled())
+            self.assertTrue(window.act_add_file.isEnabled())
+            self.assertFalse(window.editor._add_folder_button.isHidden())
+            with patch("tvapp.window.QInputDialog.getText", return_value=("week2", True)):
+                window.editor._add_folder_button.click()
+            self.assertTrue((folder / "week2").is_dir())
+            found = []
+
+            def walk(item) -> None:
+                if item.data(0, ROLE_REL) == "week2":
+                    found.append(item.data(0, ROLE_REL))
+                for index in range(item.childCount()):
+                    walk(item.child(index))
+
+            walk(window.tree.topLevelItem(0))
+            self.assertEqual(found, ["week2"])
+            window._select_tree_path("week2")
+            app.processEvents()
+            self.assertTrue(window.act_add_file.isEnabled())
+            self.assertTrue(window.act_delete_folder.isEnabled())
+            with patch("tvapp.window.QFileDialog.getOpenFileName", return_value=(str(incoming), "")), patch.object(
+                window, "_ask", return_value=True
+            ):
+                window.add_file_selected()
+            _wait_for_job(window, app)
+            self.assertEqual((folder / "week2" / "clip.mov").read_bytes(), b"clip")
+            window._select_rel("week/intro.m4v")
+            with patch("tvapp.window.QInputDialog.getText", return_value=("nope", True)):
+                window.delete_file_selected()
+            self.assertTrue((folder / "week" / "intro.m4v").is_file())
+            with patch("tvapp.window.QInputDialog.getText", return_value=("I am sure", True)):
+                window.delete_file_selected()
+            _wait_for_job(window, app)
+            self.assertFalse((folder / "week" / "intro.m4v").exists())
+            self.assertNotIn("week/intro.m4v", open_repository(folder).folder.entries)
             window.close()
