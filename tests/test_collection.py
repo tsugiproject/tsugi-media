@@ -13,7 +13,7 @@ from tvutil.collection import (
     ArchiveError,
     ManifestConflict,
     ManifestInvalid,
-    DescribeError,
+    CaptionError,
     CollectionError,
     accept_replacements,
     add_discovered,
@@ -38,7 +38,7 @@ from tvutil.collection import (
     is_dirty,
     missing_files,
     open_collection,
-    generate_ai_text,
+    make_captions,
     refresh_metadata,
     save_collection,
     set_collection_field,
@@ -671,7 +671,7 @@ class ArchiveTests(unittest.TestCase):
             saved = open_collection(folder)
             entry = saved.folder.entries["week/intro.m4v"]
             self.assertEqual(entry["title"], "Intro (0:02)")
-            self.assertEqual(entry["title_ai"], "Draft (0:05)")
+            self.assertEqual(entry["title_ai"], "Draft (0:02)")
             self.assertEqual(entry["duration"], 2)
             self.assertEqual(entry["logical_key"], "week_intro")
 
@@ -695,15 +695,15 @@ class ArchiveTests(unittest.TestCase):
             loaded = open_collection(folder)
             self.assertNotEqual(loaded.folder.entries["week/intro.m4v"]["sha256"], "abc")
 
-    def test_generate_ai_text_needs_caption_txt(self) -> None:
+    def test_make_captions_needs_a_video_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             _write_sample(folder)
             collection = open_collection(folder)
-            with self.assertRaises(DescribeError) as raised:
-                generate_ai_text(collection, "week/intro.m4v")
-            self.assertIn("captions/week/intro.txt", str(raised.exception))
-            self.assertEqual(collection.folder.entries["week/intro.m4v"]["title"], "Intro")
+            with self.assertRaises(CaptionError) as raised:
+                make_captions(collection, "missing.m4v")
+            self.assertIn("missing.m4v", str(raised.exception))
+            self.assertEqual(collection.folder.entries["missing.m4v"]["title"], "Gone")
 
     def test_add_folder_and_file_then_delete_them(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

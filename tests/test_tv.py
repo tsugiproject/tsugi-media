@@ -337,17 +337,20 @@ class FolderTests(unittest.TestCase):
             opened = open_folder(folder)
             notes = apply_meta(opened, only=[], everything=False)
             self.assertTrue(any("title duration" in line for line in notes))
+            self.assertTrue(any("AI title duration" in line for line in notes))
             save(opened)
             entry = open_folder(folder).entries["clip.m4v"]
             self.assertEqual(entry["title"], "Owned rows (0:01)")
-            self.assertEqual(entry["title_ai"], "Draft title (7:54)")
+            self.assertEqual(entry["title_ai"], "Draft title (0:01)")
             self.assertEqual(entry["duration"], 1)
 
             opened = open_folder(folder)
             opened.entries["clip.m4v"]["title"] = "Owned rows"
+            opened.entries["clip.m4v"]["title_ai"] = "Draft title"
             notes = apply_meta(opened, only=[], everything=True)
             self.assertFalse(any("title duration" in line for line in notes))
             self.assertEqual(opened.entries["clip.m4v"]["title"], "Owned rows")
+            self.assertEqual(opened.entries["clip.m4v"]["title_ai"], "Draft title")
 
     def test_caption_plan_reruns_when_the_media_file_changes_size(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -770,7 +773,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("Run tv meta --all, then tv meta --all --apply.", hashed.stdout)
             self.assertNotIn("tv meta, then tv meta --apply.", hashed.stdout)
 
-    def test_describe_apply_adopts_a_caption_hash(self) -> None:
+    def test_captions_apply_adopts_a_caption_hash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "clip.m4v").write_bytes(b"not a video")
@@ -792,11 +795,11 @@ class CliTests(unittest.TestCase):
                 "      Draft.\n",
                 encoding="utf-8",
             )
-            dry = subprocess.run([str(TV), "describe", str(folder)], capture_output=True, text=True)
+            dry = subprocess.run([str(TV), "captions", str(folder)], capture_output=True, text=True)
             self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
             self.assertIn("adopt hash  clip.m4v", dry.stdout)
             applied = subprocess.run(
-                [str(TV), "describe", "--apply", str(folder)],
+                [str(TV), "captions", "--apply", str(folder)],
                 capture_output=True,
                 text=True,
             )
@@ -806,7 +809,7 @@ class CliTests(unittest.TestCase):
             text = yaml_path.read_text(encoding="utf-8")
             self.assertIn("ai_caption_sha256:", text)
             self.assertIn("title_ai: Clip draft", text)
-            again = subprocess.run([str(TV), "describe", str(folder)], capture_output=True, text=True)
+            again = subprocess.run([str(TV), "captions", str(folder)], capture_output=True, text=True)
             self.assertIn("have drafts  clip.m4v", again.stdout)
 
     def test_all_dry_run_does_not_write(self) -> None:

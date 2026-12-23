@@ -1,6 +1,7 @@
 """Draft a title, description, and tags from a caption transcript.
 
 Reads captions/<same-path>.txt, which `tv captions` writes next to the WebVTT.
+`tv captions --apply` runs this draft after Whisper finishes.
 llama.cpp (`llama-cli --single-turn`) writes the words from a local GGUF file.
 A blank title and description are filled in. If either is already set, those
 stay put and the draft is stored as `title_ai` and `description_ai`.

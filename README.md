@@ -66,18 +66,14 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv init --apply` | Write those entries, including `added_at` for that day and `container_creation` from the MOV or MP4 file. Existing titles and keys are left as they are. |
 | `tv init --apply --hint 'SI 357, Django'` | Also set `course_hint`, which Whisper uses as its prompt. |
 | `tv meta` | Show a size or sha256 that differs from the file, a missing duration or `container_creation`, and a blank logical_key. A matching size is not re-hashed. A duration or `container_creation` that is already stored is left as it is, unless the size changed. |
-| `tv meta --apply` | Write that metadata. Tags, descriptions, and every other field stay put. A title that already ends with a duration, as in `Owned rows (7:54)`, gets that clock from the file. A title with no clock is left alone, and so is `title_ai`. A logical_key that is already set is not replaced. A size change also refreshes duration and `container_creation`, and sets `added_at` to today. |
-| `tv meta --all --apply` | Re-hash every file and refresh duration and `container_creation`. A title that already ends with a duration gets that clock from the file. `--only` limits that to one video. `added_at` stays unless the size changed. |
-| `tv captions` | List videos that still need `captions/<same-path>.vtt`, and videos whose file size no longer matches `caption_media_size`. |
-| `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper` on the entry. |
+| `tv meta --apply` | Write that metadata. Tags, descriptions, and every other field stay put. A title or AI title that already ends with a duration, as in `Owned rows (7:54)`, gets that clock from the file. A title with no clock is left alone. A logical_key that is already set is not replaced. A size change also refreshes duration and `container_creation`, and sets `added_at` to today. |
+| `tv meta --all --apply` | Re-hash every file and refresh duration and `container_creation`. A title or AI title that already ends with a duration gets that clock from the file. `--only` limits that to one video. `added_at` stays unless the size changed. |
+| `tv captions` | List videos that still need `captions/<same-path>.vtt`, videos whose file size no longer matches `caption_media_size`, and transcripts that can draft an AI title and description. |
+| `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper`. Then draft AI title, description, and tags from the transcript. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |
-| `tv captions --apply --force` | Replace captions that already exist. |
+| `tv captions --apply --force` | Replace captions that already exist, and draft the AI fields again. |
 | `whisper-one clip.mp4` | Transcribe one file in any folder. Writes `.txt`, `.srt`, and `.vtt` next to the file. |
-| `tv describe` | List videos whose caption transcript can draft a title and description, whose caption hash changed, or whose finished draft still needs `ai_caption_sha256`. |
-| `tv describe --apply` | Adopt a caption hash for a finished draft, or run `llama-cli`. Fill a blank title and description, or store a draft in `title_ai` and `description_ai`. |
-| `tv describe --apply --only 2026-11-16-Week12.m4v` | One file. |
-| `tv describe --apply --force` | Replace `title_ai`, `description_ai`, and `tags_ai` when they are already set. |
-| `tv all` | Run init, meta, captions, and describe. Dry run. |
+| `tv all` | Run init, meta, and captions. Dry run. |
 | `tv all --apply` | Write the catalog, transcribe videos that need captions, and draft titles. |
 | `tv qa URL` | Play each video in a published JSON catalog. No local folder. |
 | `tv-media` | Media folder management app. After `source media.env`, it opens that collection. |
@@ -88,7 +84,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 
 Finished WebVTT goes to `captions/` with the same folders and file name as the video. Tsugi Video reads that file and does not transcribe again. `.srt` and `.txt` are written next to it.
 
-`tv captions --apply` stores three fields on the entry. `caption_media_size` is the media file's size in bytes when the caption was made. `caption_at` is that day's date. `caption_by` is `whisper` for a caption this tool made. A later run transcribes again when the file's size differs from `caption_media_size`. A caption that has no stored size is left alone, so an existing Rev caption is not replaced just because the field is new. To track one of those, set `caption_media_size` to the file's current size, `caption_at` to the date, and `caption_by` to `rev`.
+`tv captions --apply` stores three fields on the entry. `caption_media_size` is the media file's size in bytes when the caption was made. `caption_at` is that day's date. `caption_by` is `whisper` for a caption this tool made. A later run transcribes again when the file's size differs from `caption_media_size`. A caption that has no stored size is left alone, so an existing Rev caption is not replaced just because the field is new. To track one of those, set `caption_media_size` to the file's current size, `caption_at` to the date, and `caption_by` to `rev`. After the caption files are in place, the same command drafts the AI title, description, and tags from `captions/<same-path>.txt`.
 
 Vocabulary is one term per line. Replacement rules are `incorrect => correct`. Tabs are an error. The files live in `whisper/` (or next to `media.yaml`) and their names contain `whisper-vocabulary` or `whisper-replacements`. `course_hint` is first in the Whisper prompt. Terms that would overflow the prompt are dropped from the end.
 
@@ -102,9 +98,9 @@ That writes `lecture.txt`, `lecture.srt`, and `lecture.vtt` beside the input, an
 
 ## Titles and descriptions
 
-`tv describe` gives the model a 32,768-token context, enough for a long lecture transcript plus the reply. If a transcript still does not fit, the draft uses the start and end of the lecture. Whisper itself will still transcribe a longer recording.
+After Whisper writes the caption files, `tv captions --apply` drafts the AI text. The model gets a 32,768-token context, enough for a long lecture transcript plus the reply. If a transcript still does not fit, the draft uses the start and end of the lecture. Whisper itself will still transcribe a longer recording.
 
-`tv describe --apply` reads `captions/<same-path>.txt` and runs `llama-cli` from llama.cpp on a GGUF file. The model is asked for JSON with a short title, a one-paragraph description, and comma-separated tags. Each tag has to be at least 3 characters. The title keeps the duration already stored on the entry, as in `Owned rows (7:54)`. A drafted title also gets a prefix such as `PY 04 12`. The letters are the first two letters of the collection folder, or `title_prefix` when that is set. A folder or file name that starts with two or three digits keeps those digits. A file that only repeats its folder's digits uses its 1-based place in the folder. Names without a number use their 1-based place. A collection with no subfolders uses one number: a two- or three-digit prefix on the file, or the file's place in the collection. Course `extra_tags` from `media.yaml` are appended, without duplicates.
+The draft step reads `captions/<same-path>.txt` and runs `llama-cli` from llama.cpp on a GGUF file. The model is asked for JSON with a short title, a one-paragraph description, and comma-separated tags. Each tag has to be at least 3 characters. The title keeps the duration already stored on the entry, as in `Owned rows (7:54)`. A drafted title also gets a prefix such as `PY 04 12`. The letters are the first two letters of the collection folder, or `title_prefix` when that is set. A folder or file name that starts with two or three digits keeps those digits. A file that only repeats its folder's digits uses its 1-based place in the folder. Names without a number use their 1-based place. A collection with no subfolders uses one number: a two- or three-digit prefix on the file, or the file's place in the collection. Course `extra_tags` from `media.yaml` are appended, without duplicates.
 
 When `title` and `description` are both empty, those two fields are filled. When either one already has text, both are left alone and the draft is written to `title_ai` and `description_ai`. A blank `tags` field is filled. Tags that are already set stay put, and the draft is written to `tags_ai`. After a successful draft, `ai_caption_sha256` stores the hash of `captions/<same-path>.txt`. A later run skips an entry that already has its AI fields, its tags, and a matching hash unless you pass `--force`. If the transcript hash changed, the AI fields are drafted again without `--force`. A finished draft with no stored hash is adopted: `--apply` writes the current hash and leaves the text alone. A draft that is llama-cli wreckage, such as `Loading model...` or the chat banner, is treated as unfinished and is drafted again without `--force`. `--force` is still the way to replace a draft after a hint, model, or prompt change.
 
@@ -134,7 +130,7 @@ llama-cli \
     $(cat transcript.txt)"
 ```
 
-`tv describe` uses those flags. It passes the prompt with `-f` instead of `-p`, and adds `--no-display-prompt`, `--simple-io`, and `--reasoning off`. Qwen3 otherwise spends the `-n` token budget thinking, the JSON is cut off, and the chat UI never comes back to the tool. `LLAMA` overrides the `llama-cli` binary. `LLAMA_CTX` and `LLAMA_PREDICT` override `-c` and `-n`. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset.
+`tv captions` uses those flags for the draft. It passes the prompt with `-f` instead of `-p`, and adds `--no-display-prompt`, `--simple-io`, and `--reasoning off`. Qwen3 otherwise spends the `-n` token budget thinking, the JSON is cut off, and the chat UI never comes back to the tool. `LLAMA` overrides the `llama-cli` binary. `LLAMA_CTX` and `LLAMA_PREDICT` override `-c` and `-n`. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset.
 
 ## QA
 

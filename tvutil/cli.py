@@ -61,21 +61,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     captions = sub.add_parser(
         "captions",
-        help="Transcribe into captions/. Again when the media file size has changed",
+        help="Transcribe into captions/, then draft AI title, description, and tags",
     )
     _folder_arg(captions)
-    captions.add_argument("--apply", action="store_true", help="Run Whisper and record caption_media_size, caption_at, and caption_by. The default lists what it would do.")
-    captions.add_argument("--force", action="store_true", help="Replace a captions file that already exists.")
+    captions.add_argument("--apply", action="store_true", help="Run Whisper, record caption_media_size, caption_at, and caption_by, then draft AI text. The default lists what it would do.")
+    captions.add_argument("--force", action="store_true", help="Replace captions that already exist, and draft the AI fields again.")
     captions.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+    captions.add_argument("--model", default=None, help="GGUF model file for the AI draft (default: $LLAMA_MODEL, or the only .gguf in ~/models).")
 
-    draft = sub.add_parser("describe", help="Draft a title, description, and tags from the caption transcript")
-    _folder_arg(draft)
-    draft.add_argument("--apply", action="store_true", help="Write media.yaml. Adopts a caption hash for a finished draft, or runs llama-cli. The default only lists transcripts.")
-    draft.add_argument("--force", action="store_true", help="Replace title_ai, description_ai, and tags_ai when they are already set.")
-    draft.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
-    draft.add_argument("--model", default=None, help="GGUF model file (default: $LLAMA_MODEL, or the only .gguf in ~/models).")
-
-    every = sub.add_parser("all", help="Run init, meta, captions, and describe")
+    every = sub.add_parser("all", help="Run init, meta, and captions")
     _folder_arg(every)
     every.add_argument(
         "--apply",
@@ -193,44 +187,13 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return _write(folder, apply_meta(folder, only=args.only, everything=args.all), apply=args.apply)
     if args.cmd == "captions":
-        rows = plan(folder, only=args.only, force=args.force)
-        if not args.apply:
-            if not rows:
-                print("No videos.")
-                return 0
-            for rel, state in rows:
-                print(f"{state}  {rel}")
-            print("\nDry run. Pass --apply to transcribe.")
-            return 0
-        failures, wrote = transcribe(folder, only=args.only, force=args.force)
-        if wrote:
-            save(folder)
-            print(f"Wrote {folder.yaml_path}")
-        return 1 if failures else 0
-    if args.cmd == "describe":
-        if not folder.exists:
-            print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
-            return 1
-        rows = describe_plan(folder, only=args.only, force=args.force)
-        if not args.apply:
-            if not rows:
-                print("No videos.")
-                return 0
-            for rel, state in rows:
-                print(f"{state}  {rel}")
-            print("\nDry run. Pass --apply to draft titles and descriptions.")
-            return 0
-        failures, wrote = describe(
+        return _captions(
             folder,
-            only=args.only,
+            apply=args.apply,
             force=args.force,
+            only=args.only,
             model=args.model,
-            timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
         )
-        if wrote:
-            save(folder)
-            print(f"Wrote {folder.yaml_path}")
-        return 1 if failures else 0
     if args.cmd == "all":
         return _all(folder, apply=args.apply)
     parser.error(f"unknown command {args.cmd}")
@@ -350,8 +313,62 @@ def _advice(bad: list) -> list[str]:
     return lines
 
 
+def _need_drafts(rows: list[tuple[str, str]]) -> bool:
+    return any(state.startswith(("draft ", "adopt ")) for _rel, state in rows)
+
+
+def _print_caption_plan(caption_rows: list[tuple[str, str]], draft_rows: list[tuple[str, str]]) -> None:
+    for rel, state in caption_rows:
+        print(f"{state}  {rel}")
+    for rel, state in draft_rows:
+        if state.startswith(("draft ", "adopt ", "have ")):
+            print(f"{state}  {rel}")
+
+
+def _draft_ready(folder, *, only: list[str], force: bool, model: str | None) -> tuple[int, int]:
+    """Draft AI text for transcripts that are ready. Returns (failures, written)."""
+    rows = describe_plan(folder, only=only, force=force)
+    if not force and not _need_drafts(rows):
+        return 0, 0
+    return describe(
+        folder,
+        only=only,
+        force=force,
+        model=model,
+        timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
+    )
+
+
+def _captions(folder, *, apply: bool, force: bool, only: list[str], model: str | None) -> int:
+    """Transcribe, then draft AI title, description, and tags from the transcript."""
+    caption_rows = plan(folder, only=only, force=force)
+    draft_rows = describe_plan(folder, only=only, force=force) if folder.exists else []
+    if not apply:
+        if not caption_rows and not draft_rows:
+            print("No videos.")
+            return 0
+        _print_caption_plan(caption_rows, draft_rows)
+        print("\nDry run. Pass --apply to transcribe and draft titles.")
+        return 0
+    need_captions = force or any(state.startswith("transcribe") for _rel, state in caption_rows)
+    failures = 0
+    if need_captions:
+        caption_failures, wrote = transcribe(folder, only=only, force=force)
+        failures += caption_failures
+        if wrote:
+            save(folder)
+            print(f"Wrote {folder.yaml_path}")
+    if folder.exists:
+        draft_failures, drafted = _draft_ready(folder, only=only, force=force, model=model)
+        failures += draft_failures
+        if drafted:
+            save(folder)
+            print(f"Wrote {folder.yaml_path}")
+    return 1 if failures else 0
+
+
 def _all(folder, *, apply: bool) -> int:
-    """Init, then meta, then captions, then describe.
+    """Init, then meta, then captions.
 
     A dry run lists every step. --apply writes the catalog, transcribes videos
     that have no captions or whose media file changed size since the caption
@@ -369,7 +386,7 @@ def _all(folder, *, apply: bool) -> int:
         line for line in init_notes + meta_notes if line.startswith(("add ", "meta ", "course_hint"))
     ]
     need_captions = any(state.startswith("transcribe") for _rel, state in caption_rows)
-    need_drafts = any(state.startswith(("draft ", "adopt ")) for _rel, state in draft_rows)
+    need_drafts = _need_drafts(draft_rows)
 
     if not apply:
         print("init")
@@ -379,11 +396,7 @@ def _all(folder, *, apply: bool) -> int:
         for line in meta_notes:
             print(line)
         print("\ncaptions")
-        for rel, state in caption_rows:
-            print(f"{state}  {rel}")
-        print("\ndescribe")
-        for rel, state in draft_rows:
-            print(f"{state}  {rel}")
+        _print_caption_plan(caption_rows, draft_rows)
         if not yaml_changing and not need_captions and not need_drafts:
             print("\nNothing to change.")
             return 0
@@ -403,24 +416,15 @@ def _all(folder, *, apply: bool) -> int:
         save(folder)
         print(f"\nWrote {folder.yaml_path}")
     failures = 0
-    if need_captions:
+    if need_captions or need_drafts:
         print("\ncaptions")
-        caption_failures, wrote_captions = transcribe(folder, only=[], force=False)
-        failures += caption_failures
-        if wrote_captions:
-            save(folder)
-            print(f"Wrote {folder.yaml_path}")
-        draft_rows = describe_plan(folder, only=[], force=False)
-        need_drafts = any(state.startswith(("draft ", "adopt ")) for _rel, state in draft_rows)
-    if need_drafts:
-        print("\ndescribe")
-        draft_failures, wrote = describe(
-            folder,
-            only=[],
-            force=False,
-            model=None,
-            timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
-        )
+        if need_captions:
+            caption_failures, wrote_captions = transcribe(folder, only=[], force=False)
+            failures += caption_failures
+            if wrote_captions:
+                save(folder)
+                print(f"Wrote {folder.yaml_path}")
+        draft_failures, wrote = _draft_ready(folder, only=[], force=False, model=None)
         failures += draft_failures
         if wrote:
             save(folder)

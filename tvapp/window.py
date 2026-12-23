@@ -58,7 +58,6 @@ from tvutil.collection import (
     discovered_files,
     inventory,
     is_dirty,
-    generate_ai_text,
     make_captions,
     missing_files,
     open_collection,
@@ -70,12 +69,11 @@ from tvutil.collection import (
     validate_save,
     video_path,
     caption_path,
-    transcript_path,
 )
 from tvapp.qt_bootstrap import theme_colors
 from tvapp.editor import DetailsEditor
 from tvapp.manual import ABOUT_TITLE, ManualDialog, about_text
-from tvutil.describe import caption_hash_stale, drafts_broken
+from tvutil.describe import caption_hash_stale, drafts_broken, drafts_complete
 
 COLUMNS = ("Name", "Key", "Title", "Duration", "Video", "Captions", "In manifest", "Status")
 # Modest starting widths. Long names and titles stay elided until the column is dragged.
@@ -180,11 +178,8 @@ class MainWindow(QMainWindow):
         self.act_metadata = QAction("Refresh Metadata", self)
         self.act_metadata.triggered.connect(self.refresh_selected_metadata)
 
-        self.act_make_captions = QAction("Make Captions", self)
+        self.act_make_captions = QAction("Generate Captions", self)
         self.act_make_captions.triggered.connect(self.make_selected_captions)
-
-        self.act_ai_text = QAction("Generate AI Text", self)
-        self.act_ai_text.triggered.connect(self.generate_selected_ai_text)
 
         self.act_play = QAction("Play Video", self)
         self.act_play.triggered.connect(self.play_video)
@@ -245,7 +240,6 @@ class MainWindow(QMainWindow):
         media_menu.addAction(self.act_replace)
         media_menu.addAction(self.act_metadata)
         media_menu.addAction(self.act_make_captions)
-        media_menu.addAction(self.act_ai_text)
         media_menu.addAction(self.act_archive)
         media_menu.addSeparator()
         media_menu.addAction(self.act_play)
@@ -336,7 +330,6 @@ class MainWindow(QMainWindow):
         self.editor.replace_requested.connect(self.replace_selected)
         self.editor.metadata_requested.connect(self.refresh_selected_metadata)
         self.editor.captions_requested.connect(self.make_selected_captions)
-        self.editor.ai_text_requested.connect(self.generate_selected_ai_text)
         self.editor.add_folder_requested.connect(self.add_folder_selected)
         self.editor.add_file_requested.connect(self.add_file_selected)
         self.editor.delete_folder_requested.connect(self.delete_folder_selected)
@@ -877,7 +870,7 @@ class MainWindow(QMainWindow):
                 f"Copy {source.name} into this collection as {dest_name}?\n\n"
                 f"{live_note}"
                 "The media.yaml entry stays: logical key and description are kept. "
-                "A duration already in the title is updated from the new file. "
+                "A duration already in the title or AI title is updated from the new file. "
                 "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
                 "The source file is left where it is.",
             ):
@@ -920,16 +913,45 @@ class MainWindow(QMainWindow):
             return
         self.editor.apply_pending()
         rel = item.rel
-        force = item.caption_status == "present"
-        batch = "To make captions for every video that needs them, run tv captions --apply in a terminal."
+        entry = self.collection.folder.entries.get(rel)
+        captions_ready = item.caption_status == "present"
+        drafts_ready = (
+            isinstance(entry, dict)
+            and drafts_complete(entry)
+            and not drafts_broken(entry)
+            and not caption_hash_stale(self.collection.folder, rel, entry)
+        )
+        force = captions_ready and drafts_ready
+        batch = "To generate captions for every video that needs them, run tv captions --apply in a terminal."
         if force and not self._ask(
-            "Make captions",
-            f"{rel} already has captions. Transcribe it again with Whisper?\n\n{batch}",
+            "Generate captions",
+            f"{rel} already has captions and AI drafts. Transcribe it again with Whisper "
+            f"and draft the AI title, description, and tags from the new transcript?\n\n{batch}",
         ):
             return
-        if not force and not self._ask(
-            "Make captions",
-            f"Transcribe {rel} with Whisper? This can take a few minutes.\n\n{batch}",
+        if captions_ready and not drafts_ready:
+            broken = isinstance(entry, dict) and drafts_broken(entry)
+            stale = isinstance(entry, dict) and caption_hash_stale(self.collection.folder, rel, entry)
+            if broken:
+                prompt = (
+                    f"The AI draft for {rel} is broken. Draft it again from the caption transcript?\n\n{batch}"
+                )
+            elif stale:
+                prompt = (
+                    f"The caption transcript for {rel} changed since the AI draft. "
+                    f"Draft the AI title, description, and tags again?\n\n{batch}"
+                )
+            else:
+                prompt = (
+                    f"{rel} already has captions. Draft the AI title, description, and tags "
+                    f"from the transcript?\n\n{batch}"
+                )
+            if not self._ask("Generate captions", prompt):
+                return
+        elif not captions_ready and not self._ask(
+            "Generate captions",
+            f"Transcribe {rel} with Whisper, then draft the AI title, description, and tags? "
+            f"This can take a few minutes.\n\n{batch}",
         ):
             return
 
@@ -938,48 +960,8 @@ class MainWindow(QMainWindow):
             caption = make_captions(self.collection, rel, force=force)
             return f"Wrote {caption}. Saved media.yaml."
 
-        self._start_job(f"Making captions for {rel}…", work)
-
-    def generate_selected_ai_text(self) -> None:
-        item = self._selected_live_item("Select a video to draft AI text")
-        if item is None or self.collection is None:
-            return
-        transcript = transcript_path(self.collection, item.rel)
-        if not transcript.is_file():
-            QMessageBox.information(
-                self,
-                "Generate AI Text",
-                f"Need {transcript.relative_to(self.collection.path)} first. Make captions, then try again.",
-            )
-            return
-        self.editor.apply_pending()
-        rel = item.rel
-        entry = self.collection.folder.entries.get(rel)
-        broken = isinstance(entry, dict) and drafts_broken(entry)
-        stale = isinstance(entry, dict) and caption_hash_stale(self.collection.folder, rel, entry)
-        batch = "To draft AI text for every video that needs it, run tv describe --apply in a terminal."
-        if broken:
-            prompt = (
-                f"The AI draft for {rel} is broken. Generate it again from the caption transcript?\n\n{batch}"
-            )
-        elif stale:
-            prompt = (
-                f"The caption transcript for {rel} changed since the AI draft. "
-                f"Generate it again?\n\n{batch}"
-            )
-        else:
-            prompt = (
-                f"Regenerate the AI title, description, and tags for {rel} from the caption transcript?\n\n{batch}"
-            )
-        if not self._ask("Generate AI Text", prompt):
-            return
-
-        def work() -> str:
-            assert self.collection is not None
-            title = generate_ai_text(self.collection, rel)
-            return f"AI text for {rel}: {title}. Saved media.yaml."
-
-        self._start_job(f"Generating AI text for {rel}…", work)
+        label = f"Generating captions for {rel}…"
+        self._start_job(label, work)
 
     def play_video(self) -> None:
         path = self._selected_file(video_path)
@@ -1303,7 +1285,6 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_replace)
         menu.addAction(self.act_metadata)
         menu.addAction(self.act_make_captions)
-        menu.addAction(self.act_ai_text)
         menu.addAction(self.act_archive)
         menu.addSeparator()
         menu.addAction(self.act_copy_key)
@@ -1471,7 +1452,7 @@ class MainWindow(QMainWindow):
         box.setInformativeText(
             f"{live_note}"
             "The media.yaml entry stays: logical key and description are kept. "
-            "A duration already in the title is updated from the new file. "
+            "A duration already in the title or AI title is updated from the new file. "
             "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
             "The source file is left where it is."
         )
@@ -1689,13 +1670,6 @@ class MainWindow(QMainWindow):
         live = has_collection and item is not None and item.video_exists and item.in_manifest and self._job is None
         self.act_metadata.setEnabled(live)
         self.act_make_captions.setEnabled(live)
-        has_transcript = (
-            live
-            and item is not None
-            and self.collection is not None
-            and transcript_path(self.collection, item.rel).is_file()
-        )
-        self.act_ai_text.setEnabled(has_transcript)
 
 
 class _Job(QThread):

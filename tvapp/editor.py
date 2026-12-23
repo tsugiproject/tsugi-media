@@ -30,7 +30,6 @@ from tvutil.collection import (
     Collection,
     archive_ready,
     archive_root,
-    transcript_path,
     collection_values,
     visible_collection_keys,
     entry_values,
@@ -49,10 +48,11 @@ LONG_ENTRY_FIELDS = ("title_ai", "tags", "tags_ai", "sha256")
 AI_HELP = (
     "Title, description, and tags are the fields Tsugi Video uses. "
     "The words are not rewritten automatically. A duration already at the "
-    "end of the title is updated when the video file is replaced or its "
-    "length is read again.\n\n"
-    "Generate AI Text writes drafts into AI title, AI description, and AI tags. "
-    "Copy and paste between the AI fields and the regular fields, then Save."
+    "end of the title or AI title is updated when the video file is replaced "
+    "or its length is read again.\n\n"
+    "Generate Captions writes the caption files, then drafts AI title, AI description, "
+    "and AI tags from the transcript. Copy and paste between the AI fields and the "
+    "regular fields, then Save."
 )
 ITEM_LEAD_FIELDS = (
     ("title", "title"),
@@ -111,7 +111,6 @@ class DetailsEditor(QWidget):
     delete_file_requested = Signal()
     metadata_requested = Signal()
     captions_requested = Signal()
-    ai_text_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -269,17 +268,14 @@ class DetailsEditor(QWidget):
         self._replace_button.clicked.connect(self.replace_requested.emit)
         self._metadata_button = QPushButton("Refresh Metadata")
         self._metadata_button.clicked.connect(self.metadata_requested.emit)
-        self._captions_button = QPushButton("Make Captions")
+        self._captions_button = QPushButton("Generate Captions")
         self._captions_button.clicked.connect(self.captions_requested.emit)
-        self._ai_button = QPushButton("Generate AI Text")
-        self._ai_button.clicked.connect(self.ai_text_requested.emit)
         self._delete_file_button = QPushButton("Delete File…")
         self._delete_file_button.clicked.connect(self.delete_file_requested.emit)
         action_layout.addWidget(self._unarchive_button)
         action_layout.addWidget(self._replace_button)
         action_layout.addWidget(self._metadata_button)
         action_layout.addWidget(self._captions_button)
-        action_layout.addWidget(self._ai_button)
         action_layout.addWidget(self._archive_button)
         action_layout.addWidget(self._delete_file_button)
         action_layout.addStretch(1)
@@ -415,8 +411,6 @@ class DetailsEditor(QWidget):
         self._replace_button.setVisible((video_exists and in_manifest) or missing_slot)
         self._metadata_button.setVisible(video_exists and in_manifest)
         self._captions_button.setVisible(video_exists and in_manifest)
-        self._ai_button.setVisible(video_exists and in_manifest)
-        self._ai_button.setEnabled(transcript_path(self._collection, rel).is_file())
         if rel not in self._collection.folder.entries:
             self._clear_entry(keep_path=True)
             self._findings.setText("Not in media.yaml. Add it to edit metadata.")
@@ -425,7 +419,6 @@ class DetailsEditor(QWidget):
             self._replace_button.setVisible(False)
             self._metadata_button.setVisible(False)
             self._captions_button.setVisible(False)
-            self._ai_button.setVisible(False)
             self._show_mode(MODE_ITEM)
             self._loading = False
             return

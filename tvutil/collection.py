@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from tvutil.captions import plan as caption_plan
 from tvutil.captions import transcribe
 from tvutil.describe import caption_hash_stale, describe, drafts_broken
 from tvutil.catalog import (
@@ -590,8 +591,8 @@ def add_video_file(collection: Collection, source: Path, *, folder: str = "") ->
     The source file is left where it is. A new media.yaml entry is written
     unless that path is already named. Size, sha256, duration, added_at,
     and container_creation come from the copied file. When the path is
-    already named, a duration already in the title is updated from the
-    copied file.
+    already named, a duration already in the title or AI title is updated
+    from the copied file.
     """
     source = source.expanduser()
     if not source.is_file():
@@ -957,8 +958,8 @@ def accept_replacements(collection: Collection) -> list[str]:
 
     The same path reuses the slot as-is. The same stem with a new extension,
     such as .mp4 replaced by .mov, keeps the entry and changes only the path.
-    Keys and descriptions stay. A title that already ends with a duration
-    clock gets that clock from the new file. Size, sha256, duration,
+    Keys and descriptions stay. A title or AI title that already ends with
+    a duration clock gets that clock from the new file. Size, sha256, duration,
     added_at, and container_creation are refreshed from the new file.
     """
     found: list[str] = []
@@ -997,8 +998,8 @@ def accept_replacements(collection: Collection) -> list[str]:
 def refresh_metadata(collection: Collection, rel: str) -> list[str]:
     """Update size, sha256, duration, and container_creation. Keys stay.
 
-    A title that already ends with a duration clock gets that clock from
-    the file.
+    A title or AI title that already ends with a duration clock gets that
+    clock from the file.
 
     The catalog is left dirty so Save can write media.yaml.
     """
@@ -1010,29 +1011,44 @@ def refresh_metadata(collection: Collection, rel: str) -> list[str]:
 
 
 def make_captions(collection: Collection, rel: str, *, force: bool = False) -> str:
-    """Transcribe one video with the same Whisper path as ``tv captions``."""
-    if not (collection.path / rel).is_file():
-        raise CaptionError(f"{rel} is not in the folder")
-    _ensure_tool_path()
-    try:
-        failures, wrote = transcribe(collection.folder, only=[rel], force=force)
-    except SystemExit as exc:
-        raise CaptionError(str(exc)) from exc
-    if wrote or is_dirty(collection):
-        save_collection(collection)
-    caption = collection.path / caption_rel(rel)
-    if failures or not caption.is_file():
-        raise CaptionError(f"captions were not written for {rel}")
-    return str(caption)
+    """Transcribe one video, then draft AI title, description, and tags.
 
-
-def generate_ai_text(collection: Collection, rel: str) -> str:
-    """Draft title, description, and tags from the caption transcript.
-
-    Uses the same llama.cpp path as ``tv describe --apply --force --only``.
+    Uses the same Whisper and llama.cpp path as ``tv captions --apply --only``.
     Existing title, description, and tags stay put; the new draft goes to
     ``title_ai``, ``description_ai``, and ``tags_ai`` unless those catalog
     fields are blank.
+    """
+    if not (collection.path / rel).is_file():
+        raise CaptionError(f"{rel} is not in the folder")
+    _ensure_tool_path()
+    caption = collection.path / caption_rel(rel)
+    planned = caption_plan(collection.folder, only=[rel], force=force)
+    need_captions = force or any(state.startswith("transcribe") for _rel, state in planned)
+    if need_captions:
+        try:
+            failures, wrote = transcribe(collection.folder, only=[rel], force=force)
+        except SystemExit as exc:
+            raise CaptionError(str(exc)) from exc
+        if wrote or is_dirty(collection):
+            save_collection(collection)
+        if failures or not caption.is_file():
+            raise CaptionError(f"captions were not written for {rel}")
+    elif not caption.is_file():
+        raise CaptionError(f"captions were not written for {rel}")
+    transcript = transcript_path(collection, rel)
+    if transcript.is_file():
+        generate_ai_text(collection, rel, force=force)
+    return str(caption)
+
+
+def generate_ai_text(collection: Collection, rel: str, *, force: bool = False) -> str:
+    """Draft title, description, and tags from the caption transcript.
+
+    Uses the same llama.cpp path as the draft half of ``tv captions --apply``.
+    Existing title, description, and tags stay put; the new draft goes to
+    ``title_ai``, ``description_ai``, and ``tags_ai`` unless those catalog
+    fields are blank. A finished draft is left alone unless ``force`` is set
+    or the caption hash changed.
     """
     if rel not in collection.folder.entries:
         raise DescribeError(f"{rel} is not in media.yaml")
@@ -1045,7 +1061,7 @@ def generate_ai_text(collection: Collection, rel: str) -> str:
         failures, wrote = describe(
             collection.folder,
             only=[rel],
-            force=True,
+            force=force,
             model=None,
             timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
         )
@@ -1053,7 +1069,7 @@ def generate_ai_text(collection: Collection, rel: str) -> str:
         raise DescribeError(str(exc)) from exc
     if wrote:
         save_collection(collection)
-    if failures or not wrote:
+    if failures:
         raise DescribeError(f"AI text was not written for {rel}")
     entry = entry_map(collection.folder.entries[rel], rel)
     title = text_of(entry.get("title_ai")) or text_of(entry.get("title"))
@@ -1087,8 +1103,8 @@ def replace_archived(
     takes the new file's suffix. Pass dest_rel to keep the incoming file's
     own name instead. The source file is left where it is. A live file
     already in the slot is replaced. Keys and descriptions stay. A title
-    that already ends with a duration clock gets that clock from the new
-    file. Size, sha256, duration, added_at, and container_creation are
+    or AI title that already ends with a duration clock gets that clock
+    from the new file. Size, sha256, duration, added_at, and container_creation are
     refreshed from the new file. Returns the live relative path of the
     new file.
     """
@@ -1315,8 +1331,8 @@ def _add_one(folder: Folder, rel: str) -> str:
 def _adopt_replaced_file(folder: Folder, rel: str) -> None:
     """Scan the new file and stamp added_at. Keys and descriptions stay.
 
-    A title that already ends with a duration clock gets that clock from
-    the new file.
+    A title or AI title that already ends with a duration clock gets that
+    clock from the new file.
     """
     apply_meta(folder, only=[rel], everything=True)
     entry = entry_map(folder.entries[rel], rel)

@@ -391,8 +391,7 @@ TITLE_CLOCK = re.compile(r"\s*\((?:\d+:)+\d+\)\s*$")
 def retitle_duration(title: str, seconds: int) -> str:
     """Keep a title's words and replace a trailing duration clock.
 
-    A title with no trailing clock is returned unchanged. The AI title is
-    left for describe to rewrite.
+    A title with no trailing clock is returned unchanged.
     """
     if TITLE_CLOCK.search(title) is None:
         return title
@@ -533,7 +532,7 @@ def check_folder(folder: Folder, *, hashes: bool, probe: bool = True) -> list[Fi
                 Finding(
                     "describe",
                     rel,
-                    "ai_caption_sha256 does not match the caption transcript; tv describe will draft again",
+                    "ai_caption_sha256 does not match the caption transcript; tv captions will draft again",
                 )
             )
     for rel in on_disk:
@@ -589,12 +588,12 @@ def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str
     """Refresh size, sha256, duration, and container_creation, and fill a blank logical_key.
 
     Tags, descriptions, and every other field stay as they are. A title
-    that already ends with a duration clock gets that clock from the
-    newly read length. A title with no clock is left alone, and so is
-    title_ai. A key that is already set is not replaced. A matching size
-    keeps the existing sha256 unless --all is set. A size change is
-    treated as a replaced file: duration and container_creation are read
-    again and added_at is set to today.
+    or AI title that already ends with a duration clock gets that clock
+    from the newly read length. A title with no clock is left alone.
+    A key that is already set is not replaced. A matching size keeps the
+    existing sha256 unless --all is set. A size change is treated as a
+    replaced file: duration and container_creation are read again and
+    added_at is set to today.
     """
     notes: list[str] = []
     wanted = set(only)
@@ -645,11 +644,17 @@ def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str
                     entry["duration"] = seconds
                     entry["duration_text"] = duration_text(seconds)
                     reasons.append(f"duration {entry['duration_text']}")
-                    title = text_of(entry.get("title"))
-                    updated = retitle_duration(title, seconds)
-                    if updated != title:
-                        entry["title"] = updated
-                        reasons.append("title duration")
+                    for field, label in (
+                        ("title", "title duration"),
+                        ("title_ai", "AI title duration"),
+                    ):
+                        current = text_of(entry.get(field))
+                        if current == "":
+                            continue
+                        updated = retitle_duration(current, seconds)
+                        if updated != current:
+                            entry[field] = updated
+                            reasons.append(label)
             if everything or size_differs or not have_container:
                 if created is None:
                     reasons.append("Could not read container creation time; not essential")
