@@ -589,7 +589,9 @@ def add_video_file(collection: Collection, source: Path, *, folder: str = "") ->
 
     The source file is left where it is. A new media.yaml entry is written
     unless that path is already named. Size, sha256, duration, added_at,
-    and container_creation come from the copied file.
+    and container_creation come from the copied file. When the path is
+    already named, a duration already in the title is updated from the
+    copied file.
     """
     source = source.expanduser()
     if not source.is_file():
@@ -955,7 +957,8 @@ def accept_replacements(collection: Collection) -> list[str]:
 
     The same path reuses the slot as-is. The same stem with a new extension,
     such as .mp4 replaced by .mov, keeps the entry and changes only the path.
-    Titles, keys, and descriptions stay. Size, sha256, duration,
+    Keys and descriptions stay. A title that already ends with a duration
+    clock gets that clock from the new file. Size, sha256, duration,
     added_at, and container_creation are refreshed from the new file.
     """
     found: list[str] = []
@@ -992,7 +995,10 @@ def accept_replacements(collection: Collection) -> list[str]:
 
 
 def refresh_metadata(collection: Collection, rel: str) -> list[str]:
-    """Update size, sha256, duration, and container_creation. Titles and keys stay.
+    """Update size, sha256, duration, and container_creation. Keys stay.
+
+    A title that already ends with a duration clock gets that clock from
+    the file.
 
     The catalog is left dirty so Save can write media.yaml.
     """
@@ -1080,9 +1086,11 @@ def replace_archived(
     file is missing. By default the live name keeps the existing stem and
     takes the new file's suffix. Pass dest_rel to keep the incoming file's
     own name instead. The source file is left where it is. A live file
-    already in the slot is replaced. Titles, keys, and descriptions stay.
-    Size, sha256, duration, added_at, and container_creation are refreshed
-    from the new file. Returns the live relative path of the new file.
+    already in the slot is replaced. Keys and descriptions stay. A title
+    that already ends with a duration clock gets that clock from the new
+    file. Size, sha256, duration, added_at, and container_creation are
+    refreshed from the new file. Returns the live relative path of the
+    new file.
     """
     if _unsafe(rel):
         raise ArchiveError(f"{rel}: path leaves the folder")
@@ -1305,7 +1313,11 @@ def _add_one(folder: Folder, rel: str) -> str:
 
 
 def _adopt_replaced_file(folder: Folder, rel: str) -> None:
-    """Scan the new file and stamp added_at. Titles, keys, and descriptions stay."""
+    """Scan the new file and stamp added_at. Keys and descriptions stay.
+
+    A title that already ends with a duration clock gets that clock from
+    the new file.
+    """
     apply_meta(folder, only=[rel], everything=True)
     entry = entry_map(folder.entries[rel], rel)
     entry["added_at"] = today()

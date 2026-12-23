@@ -48,7 +48,9 @@ MODE_ITEM = "item"
 LONG_ENTRY_FIELDS = ("title_ai", "tags", "tags_ai", "sha256")
 AI_HELP = (
     "Title, description, and tags are the fields Tsugi Video uses. "
-    "They are not updated automatically.\n\n"
+    "The words are not rewritten automatically. A duration already at the "
+    "end of the title is updated when the video file is replaced or its "
+    "length is read again.\n\n"
     "Generate AI Text writes drafts into AI title, AI description, and AI tags. "
     "Copy and paste between the AI fields and the regular fields, then Save."
 )

@@ -876,7 +876,8 @@ class MainWindow(QMainWindow):
                 f"{verb} video",
                 f"Copy {source.name} into this collection as {dest_name}?\n\n"
                 f"{live_note}"
-                "The media.yaml entry stays: title, logical key, and description are kept. "
+                "The media.yaml entry stays: logical key and description are kept. "
+                "A duration already in the title is updated from the new file. "
                 "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
                 "The source file is left where it is.",
             ):
@@ -1469,7 +1470,8 @@ class MainWindow(QMainWindow):
         live_note = f"The current file {old_name} is replaced. " if replacing else ""
         box.setInformativeText(
             f"{live_note}"
-            "The media.yaml entry stays: title, logical key, and description are kept. "
+            "The media.yaml entry stays: logical key and description are kept. "
+            "A duration already in the title is updated from the new file. "
             "Size, hash, duration, added_at, and container_creation are refreshed from the new file. "
             "The source file is left where it is."
         )

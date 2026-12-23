@@ -18,7 +18,9 @@ from tvutil.catalog import (
     open_folder,
     problems,
     check_folder,
+    retitle_duration,
     save,
+    title_clock,
 )
 from tvutil.describe import (
     AI_CAPTION_SHA,
@@ -281,6 +283,71 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(kept["tags"], "python, py4e")
             self.assertEqual(kept["added_at"], date.today().isoformat())
             self.assertEqual(kept["container_creation"], "2026-11-16T12:00:00.000000Z")
+
+    def test_retitle_duration_rewrites_only_a_trailing_clock(self) -> None:
+        self.assertEqual(retitle_duration("Owned rows (7:54)", 492), "Owned rows (8:12)")
+        self.assertEqual(retitle_duration("Owned rows (7:54)", 474), "Owned rows (7:54)")
+        self.assertEqual(retitle_duration("Owned rows", 492), "Owned rows")
+        self.assertEqual(retitle_duration("Week 12 (part 2)", 90), "Week 12 (part 2)")
+        self.assertEqual(retitle_duration("Long lecture (1:02:03)", 3724), "Long lecture (1:02:04)")
+        self.assertEqual(title_clock(492), "8:12")
+
+    def test_meta_updates_a_title_clock_when_the_file_length_changes(self) -> None:
+        ffmpeg = subprocess.run(["ffmpeg", "-version"], capture_output=True)
+        if ffmpeg.returncode != 0:
+            self.skipTest("ffmpeg is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clip = folder / "clip.m4v"
+            made = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=160x120:d=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=16000:cl=mono",
+                    "-shortest",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    str(clip),
+                ],
+                capture_output=True,
+            )
+            self.assertEqual(made.returncode, 0, made.stderr.decode())
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    logical_key: clip\n"
+                "    title: Owned rows (7:54)\n"
+                "    title_ai: Draft title (7:54)\n"
+                "    size: 1\n"
+                "    duration: 474\n"
+                "    duration_text: '07:54'\n",
+                encoding="utf-8",
+            )
+            opened = open_folder(folder)
+            notes = apply_meta(opened, only=[], everything=False)
+            self.assertTrue(any("title duration" in line for line in notes))
+            save(opened)
+            entry = open_folder(folder).entries["clip.m4v"]
+            self.assertEqual(entry["title"], "Owned rows (0:01)")
+            self.assertEqual(entry["title_ai"], "Draft title (7:54)")
+            self.assertEqual(entry["duration"], 1)
+
+            opened = open_folder(folder)
+            opened.entries["clip.m4v"]["title"] = "Owned rows"
+            notes = apply_meta(opened, only=[], everything=True)
+            self.assertFalse(any("title duration" in line for line in notes))
+            self.assertEqual(opened.entries["clip.m4v"]["title"], "Owned rows")
 
     def test_caption_plan_reruns_when_the_media_file_changes_size(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -384,6 +384,25 @@ def title_clock(seconds: int) -> str:
     return f"{minutes}:{secs:02d}"
 
 
+# Trailing clock already written into a catalog title, as in "Owned rows (7:54)".
+TITLE_CLOCK = re.compile(r"\s*\((?:\d+:)+\d+\)\s*$")
+
+
+def retitle_duration(title: str, seconds: int) -> str:
+    """Keep a title's words and replace a trailing duration clock.
+
+    A title with no trailing clock is returned unchanged. The AI title is
+    left for describe to rewrite.
+    """
+    if TITLE_CLOCK.search(title) is None:
+        return title
+    bare = TITLE_CLOCK.sub("", title).rstrip()
+    clock = title_clock(seconds)
+    if bare == "":
+        return f"({clock})"
+    return f"{bare} ({clock})"
+
+
 def as_int(value: Any) -> int | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -569,11 +588,13 @@ def _checked_line(ok: int, total: int, one: str, many: str) -> str:
 def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str]:
     """Refresh size, sha256, duration, and container_creation, and fill a blank logical_key.
 
-    Titles, tags, descriptions, and every other field stay as they are.
-    A key that is already set is not replaced. A matching size keeps the
-    existing sha256 unless --all is set. A size change is treated as a
-    replaced file: duration and container_creation are read again and
-    added_at is set to today.
+    Tags, descriptions, and every other field stay as they are. A title
+    that already ends with a duration clock gets that clock from the
+    newly read length. A title with no clock is left alone, and so is
+    title_ai. A key that is already set is not replaced. A matching size
+    keeps the existing sha256 unless --all is set. A size change is
+    treated as a replaced file: duration and container_creation are read
+    again and added_at is set to today.
     """
     notes: list[str] = []
     wanted = set(only)
@@ -624,6 +645,11 @@ def apply_meta(folder: Folder, *, only: list[str], everything: bool) -> list[str
                     entry["duration"] = seconds
                     entry["duration_text"] = duration_text(seconds)
                     reasons.append(f"duration {entry['duration_text']}")
+                    title = text_of(entry.get("title"))
+                    updated = retitle_duration(title, seconds)
+                    if updated != title:
+                        entry["title"] = updated
+                        reasons.append("title duration")
             if everything or size_differs or not have_container:
                 if created is None:
                     reasons.append("Could not read container creation time; not essential")

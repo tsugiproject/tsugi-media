@@ -66,8 +66,8 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv init --apply` | Write those entries, including `added_at` for that day and `container_creation` from the MOV or MP4 file. Existing titles and keys are left as they are. |
 | `tv init --apply --hint 'SI 357, Django'` | Also set `course_hint`, which Whisper uses as its prompt. |
 | `tv meta` | Show a size or sha256 that differs from the file, a missing duration or `container_creation`, and a blank logical_key. A matching size is not re-hashed. A duration or `container_creation` that is already stored is left as it is, unless the size changed. |
-| `tv meta --apply` | Write that metadata. Titles, tags, descriptions, and every other field stay put. A logical_key that is already set is not replaced. A size change also refreshes duration and `container_creation`, and sets `added_at` to today. |
-| `tv meta --all --apply` | Re-hash every file and refresh duration and `container_creation`. `--only` limits that to one video. `added_at` stays unless the size changed. |
+| `tv meta --apply` | Write that metadata. Tags, descriptions, and every other field stay put. A title that already ends with a duration, as in `Owned rows (7:54)`, gets that clock from the file. A title with no clock is left alone, and so is `title_ai`. A logical_key that is already set is not replaced. A size change also refreshes duration and `container_creation`, and sets `added_at` to today. |
+| `tv meta --all --apply` | Re-hash every file and refresh duration and `container_creation`. A title that already ends with a duration gets that clock from the file. `--only` limits that to one video. `added_at` stays unless the size changed. |
 | `tv captions` | List videos that still need `captions/<same-path>.vtt`, and videos whose file size no longer matches `caption_media_size`. |
 | `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper` on the entry. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |

@@ -36,7 +36,7 @@ media-archive/
   py4e-archive/
 ```
 
-Archive moves the live video and its captions there, adds `YYYY-MM-DD` to the file names, and leaves the `media.yaml` entry marked `archived`. Unarchive puts those dated files back under the live names. A new video dropped into the emptied slot is picked up by Refresh, including a replacement whose extension changed. The existing `media.yaml` entry stays. Refresh then scans the new file and updates `size`, `sha256`, duration, `container_creation`, and `added_at`. Title, key, and description stay.
+Archive moves the live video and its captions there, adds `YYYY-MM-DD` to the file names, and leaves the `media.yaml` entry marked `archived`. Unarchive puts those dated files back under the live names. A new video dropped into the emptied slot is picked up by Refresh, including a replacement whose extension changed. The existing `media.yaml` entry stays. Refresh then scans the new file and updates `size`, `sha256`, duration, `container_creation`, and `added_at`. Key and description stay. A title that already ends with a duration gets that clock from the new file.
 
 Leave `collection` out of `media.yaml`. Tsugi Video uses the collection you selected on the Upload page.
 
@@ -149,7 +149,7 @@ Refresh the file's metadata, including the new length. When the size changed, `t
 tv meta --apply --only 2026-11-16-Week12.m4v
 ```
 
-Titles, tags, descriptions, and a `logical_key` that is already set stay put. Replace Video in the desktop app does this scan as soon as the new file is copied in.
+Tags, descriptions, and a `logical_key` that is already set stay put. A title that already ends with a duration, as in `Owned rows (7:54)`, gets that clock from the new file. A title with no clock is left alone, and so is `title_ai`. Replace Video in the desktop app does this scan as soon as the new file is copied in.
 
 Generate the new captions. When `caption_media_size` is set and the file's size differs, `tv captions` lists the video as `transcribe` and shows the old size and the new one. `--force` is unnecessary in that case. `--apply` replaces `captions/<same-path>.vtt`, `.srt`, and `.txt`, then sets `caption_media_size` to the new size, `caption_at` to today, and `caption_by` to `whisper`.
 
@@ -166,7 +166,7 @@ tv captions --apply --force --only 2026-11-16-Week12.m4v
 
 To keep a caption you made elsewhere and start tracking it, set `caption_media_size` to the file's current size, `caption_at` to the date, and `caption_by` to `rev`. A later size change will then show up in `tv check` and `tv captions`.
 
-Your title, description, and tags stay. A new draft is written to `title_ai`, `description_ai`, and `tags_ai`. The drafted title starts with a prefix such as `PY 04 12`. The letters are the first two letters of the collection folder, or `title_prefix` when that is set. A folder or file name that starts with two or three digits keeps those digits. A file that only repeats its folder's digits uses its 1-based place in the folder. Names without a number use their 1-based place. A collection with no subfolders uses one number: a two- or three-digit prefix on the file, or the file's place in the collection. `ai_caption_sha256` records the caption transcript that produced the draft. If that transcript later changes, `tv describe` drafts the AI fields again without `--force`. A finished draft with no stored hash is adopted on the next `--apply`: the current hash is written and the text stays. A broken draft, such as `Loading model...` or the llama-cli banner, is drafted again without `--force`. Pass `--force` when the hint, model, or prompt changed and the caption did not. Run this after `tv meta --apply`, so the clock on the title is the new length, as in `Owned rows (7:54)`.
+Your title words, description, and tags stay. A duration already on the title was updated by `tv meta --apply`. A new draft is written to `title_ai`, `description_ai`, and `tags_ai`. The drafted title starts with a prefix such as `PY 04 12`. The letters are the first two letters of the collection folder, or `title_prefix` when that is set. A folder or file name that starts with two or three digits keeps those digits. A file that only repeats its folder's digits uses its 1-based place in the folder. Names without a number use their 1-based place. A collection with no subfolders uses one number: a two- or three-digit prefix on the file, or the file's place in the collection. `ai_caption_sha256` records the caption transcript that produced the draft. If that transcript later changes, `tv describe` drafts the AI fields again without `--force`. A finished draft with no stored hash is adopted on the next `--apply`: the current hash is written and the text stays. A broken draft, such as `Loading model...` or the llama-cli banner, is drafted again without `--force`. Pass `--force` when the hint, model, or prompt changed and the caption did not. Run this after `tv meta --apply`, so the clock on the AI title is the new length, as in `Owned rows (7:54)`.
 
 ```bash
 tv describe --apply --force --only 2026-11-16-Week12.m4v

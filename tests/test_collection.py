@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -621,6 +622,58 @@ class ArchiveTests(unittest.TestCase):
             entry = saved.folder.entries["week/lecture.mov"]
             self.assertEqual(entry["logical_key"], "week_intro")
             self.assertEqual(entry["title"], "Intro")
+
+    def test_replace_updates_a_title_clock_from_the_new_file(self) -> None:
+        ffmpeg = subprocess.run(["ffmpeg", "-version"], capture_output=True)
+        if ffmpeg.returncode != 0:
+            self.skipTest("ffmpeg is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            incoming = Path(tmp) / "lecture.m4v"
+            _write_sample(folder)
+            for dest, seconds in ((folder / "week" / "intro.m4v", 1), (incoming, 2)):
+                made = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-v",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"color=c=black:s=160x120:d={seconds}",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "anullsrc=r=16000:cl=mono",
+                        "-shortest",
+                        "-c:v",
+                        "libx264",
+                        "-c:a",
+                        "aac",
+                        str(dest),
+                    ],
+                    capture_output=True,
+                )
+                self.assertEqual(made.returncode, 0, made.stderr.decode())
+            yaml_path = folder / "media.yaml"
+            yaml_path.write_text(
+                yaml_path.read_text(encoding="utf-8").replace(
+                    "    title: Intro\n",
+                    "    title: Intro (0:05)\n    title_ai: Draft (0:05)\n",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            collection = open_collection(folder)
+            dest_rel = replace_archived(collection, "week/intro.m4v", incoming)
+            self.assertEqual(dest_rel, "week/intro.m4v")
+            saved = open_collection(folder)
+            entry = saved.folder.entries["week/intro.m4v"]
+            self.assertEqual(entry["title"], "Intro (0:02)")
+            self.assertEqual(entry["title_ai"], "Draft (0:05)")
+            self.assertEqual(entry["duration"], 2)
+            self.assertEqual(entry["logical_key"], "week_intro")
 
     def test_refresh_metadata_updates_size_and_hash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
