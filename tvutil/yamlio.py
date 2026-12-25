@@ -192,7 +192,7 @@ def _unescape(value: str) -> str:
 
 def _order_document(doc: Doc) -> Doc:
     ordered: Doc = {}
-    for key in ("course_hint", "whisper_vocabulary", "whisper_replacements"):
+    for key in ("course_hint", "whisper_vocabulary", "whisper_replacements", "caption_cleanup"):
         if key in doc:
             ordered[key] = doc[key]
     for key, value in doc.items():
@@ -206,7 +206,9 @@ def _order_document(doc: Doc) -> Doc:
         elif not isinstance(entries, dict):
             raise YamlError("entries must be a mapping")
         else:
-            ordered["entries"] = {path: _order_entry(entry) for path, entry in entries.items()}
+            ordered["entries"] = {
+                path: _order_entry(entries[path]) for path in sorted_entry_paths(entries)
+            }
     return ordered
 
 
@@ -229,6 +231,15 @@ _ENTRY_FIRST = (
     "caption_by",
     "ai_caption_sha256",
 )
+
+
+def sorted_entry_paths(entries: dict[str, Any]) -> list[str]:
+    """Folder/file order, matching the desktop tree."""
+    return sorted(entries, key=lambda path: (str(path).casefold(), str(path)))
+
+
+def entries_are_sorted(entries: dict[str, Any]) -> bool:
+    return list(entries) == sorted_entry_paths(entries)
 
 
 def _order_entry(entry: Any) -> Any:

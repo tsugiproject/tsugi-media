@@ -56,6 +56,10 @@ SAMPLE = """# Drop this folder on Upload. Tsugi Video reads media.yaml.
 course_hint: Sample course
 extra_tags: sample
 entries:
+  missing.m4v:
+    logical_key: missing
+    title: Gone
+    size: 4
   week/intro.m4v:
     logical_key: week_intro
     title: Intro
@@ -65,10 +69,6 @@ entries:
     youtube_id: keep-me
     description: |
       Kept description.
-  missing.m4v:
-    logical_key: missing
-    title: Gone
-    size: 4
 """
 
 
@@ -280,6 +280,29 @@ class SaveTests(unittest.TestCase):
             self.assertFalse(save_collection(collection))
             self.assertEqual(path.read_bytes(), before)
             self.assertEqual(path.stat().st_mtime_ns, mtime)
+
+    def test_save_writes_entries_in_folder_file_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _write_sample(folder)
+            path = folder / "media.yaml"
+            path.write_text(
+                "course_hint: Sample course\n"
+                "entries:\n"
+                "  week/intro.m4v:\n"
+                "    logical_key: week_intro\n"
+                "    title: Intro\n"
+                "  missing.m4v:\n"
+                "    logical_key: missing\n"
+                "    title: Gone\n",
+                encoding="utf-8",
+            )
+            collection = open_collection(folder)
+            self.assertEqual(list(collection.folder.entries), ["week/intro.m4v", "missing.m4v"])
+            self.assertTrue(is_dirty(collection))
+            self.assertTrue(save_collection(collection))
+            _preamble, doc = loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(list(doc["entries"]), ["missing.m4v", "week/intro.m4v"])
 
     def test_save_is_atomic_and_round_trips(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -744,6 +767,9 @@ class BootstrapTests(unittest.TestCase):
             self.assertIn(f"export MEDIA_ROOT={root}", env)
             self.assertIn(f"export TSUGI_MEDIA={tsugi_media_root()}", env)
             self.assertIn('export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"', env)
+            self.assertIn("export OLLAMA_URL=http://localhost:11434", env)
+            self.assertIn("export OLLAMA_MODEL=qwen3-coder:30b", env)
+            self.assertIn('# export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"', env)
             self.assertNotIn("MEDIA_ARCHIVE", env)
             preamble, doc = loads((root / "media.yaml").read_text(encoding="utf-8"))
             self.assertEqual(preamble[0], "# Drop this folder on Upload. Tsugi Video reads media.yaml.")

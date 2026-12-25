@@ -13,10 +13,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from datetime import date
 from pathlib import Path
 
-from tvutil.catalog import Folder, as_int, caption_rel, entry_map, text_of, videos_in
+from tvutil.catalog import Folder, as_int, caption_rel, entry_map, format_elapsed, text_of, videos_in
+from tvutil.cleanup import cleanup_written
 
 PROMPT_LIMIT = 224
 VOCAB_PREFIX = ". Technical vocabulary: "
@@ -122,13 +124,21 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bo
             continue
         print(f"run   {rel}")
         try:
-            _one(folder, rel, whisper, model, prompt if supports_prompt else "", rules)
+            whisper_s, ollama_s = _one(
+                folder, rel, whisper, model, prompt if supports_prompt else "", rules
+            )
         except SystemExit as exc:
             print(f"fail  {rel}  {exc}")
             failures += 1
             continue
         if note_caption(folder, rel, by="whisper"):
             wrote = True
+        print(
+            "      time  "
+            f"whisper {format_elapsed(whisper_s)}  "
+            f"ollama {format_elapsed(ollama_s)}  "
+            f"file {format_elapsed(whisper_s + ollama_s)}"
+        )
     return failures, wrote
 
 
@@ -252,6 +262,20 @@ def apply_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
     return body
 
 
+def replace_written(dest_stem: Path, rules: list[tuple[str, str]]) -> None:
+    """Apply replacement rules to caption files already on disk."""
+    if not rules:
+        return
+    for suffix in (".vtt", ".srt", ".txt"):
+        path = dest_stem.with_suffix(suffix)
+        if not path.is_file():
+            continue
+        original = path.read_text(encoding="utf-8")
+        updated = apply_rules(original, rules, suffix)
+        if updated != original:
+            path.write_text(updated, encoding="utf-8")
+
+
 def transcribe_to(
     source: Path,
     dest_stem: Path,
@@ -261,13 +285,15 @@ def transcribe_to(
     rules: list[tuple[str, str]],
     *,
     live: bool = False,
-) -> None:
+) -> tuple[float, float]:
     """Extract audio, run Whisper, and write dest_stem.vtt/.srt/.txt.
 
     When live is true, whisper-cli prints each segment as it is decoded.
+    Returns ``(whisper_seconds, ollama_seconds)``.
     """
     dest_vtt = dest_stem.with_suffix(".vtt")
     dest_vtt.parent.mkdir(parents=True, exist_ok=True)
+    whisper_started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="tv-whisper-") as tmp:
         temp = Path(tmp)
         wav = temp / "audio.wav"
@@ -303,6 +329,10 @@ def transcribe_to(
             dest_stem.with_suffix(suffix).write_text(apply_rules(text, rules, suffix), encoding="utf-8")
         if not dest_vtt.is_file() or dest_vtt.stat().st_size == 0:
             raise SystemExit("caption file is empty")
+    whisper_s = time.monotonic() - whisper_started
+    ollama_s = cleanup_written(dest_stem)
+    replace_written(dest_stem, rules)
+    return whisper_s, ollama_s
 
 
 def _one(
@@ -312,11 +342,12 @@ def _one(
     model: Path,
     prompt: str,
     rules: list[tuple[str, str]],
-) -> None:
+) -> tuple[float, float]:
     source = folder.path / rel
     stem = re.sub(r"\.[^/]+$", "", rel)
-    transcribe_to(source, folder.path / "captions" / stem, whisper, model, prompt, rules)
+    times = transcribe_to(source, folder.path / "captions" / stem, whisper, model, prompt, rules)
     print(f"      {caption_rel(rel)}")
+    return times
 
 
 def _prompt(hint: str, terms: list[str]) -> str:

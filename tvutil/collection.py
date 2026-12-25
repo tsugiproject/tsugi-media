@@ -40,7 +40,7 @@ from tvutil.catalog import (
     text_of,
     videos_in,
 )
-from tvutil.yamlio import YamlError, dumps, load_file, write_file
+from tvutil.yamlio import YamlError, dumps, entries_are_sorted, load_file, sorted_entry_paths, write_file
 
 LOGICAL_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}")
 ARCHIVE_ENV = "MEDIA_ARCHIVE"
@@ -53,6 +53,7 @@ COLLECTION_FIELDS = (
     "extra_description",
     "whisper_vocabulary",
     "whisper_replacements",
+    "caption_cleanup",
 )
 KALTURA_COLLECTION_FIELDS = (
     "kaltura_partner_id",
@@ -217,6 +218,8 @@ def reload_collection(collection: Collection) -> Collection:
 
 
 def is_dirty(collection: Collection) -> bool:
+    if collection.folder.entries and not entries_are_sorted(collection.folder.entries):
+        return True
     return _dump(collection.folder) != collection.saved_text or collection.archive_value != collection.archive_saved
 
 
@@ -409,6 +412,9 @@ def media_env_template(root: Path) -> str:
         f"export MEDIA_ROOT={_quote_env(media_root)}\n"
         f"export TSUGI_MEDIA={_quote_env(checkout)}\n"
         'export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"\n'
+        "export OLLAMA_URL=http://localhost:11434\n"
+        "export OLLAMA_MODEL=qwen3-coder:30b\n"
+        '# export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"\n'
         "\n"
         'PWD_NOW="$(pwd -P)"\n'
         "\n"
@@ -787,12 +793,15 @@ def save_collection(collection: Collection, *, overwrite: bool = False) -> bool:
         raise ManifestInvalid("\n".join(errors))
     text = _dump(collection.folder)
     wrote = False
-    if text != collection.saved_text:
+    if text != collection.saved_text or (
+        collection.folder.entries and not entries_are_sorted(collection.folder.entries)
+    ):
         if not overwrite:
             _ensure_unchanged(collection)
         write_file(collection.yaml_path, collection.folder.preamble, collection.folder.doc)
+        _sort_entries(collection.folder)
         collection.folder.exists = True
-        collection.saved_text = text
+        collection.saved_text = _dump(collection.folder)
         collection.disk_digest, collection.disk_mtime_ns = _disk_stamp(collection.yaml_path)
         wrote = True
     if save_media_env(collection):
@@ -1338,6 +1347,13 @@ def _adopt_replaced_file(folder: Folder, rel: str) -> None:
     entry = entry_map(folder.entries[rel], rel)
     entry["added_at"] = today()
     folder.entries[rel] = entry
+
+
+def _sort_entries(folder: Folder) -> None:
+    entries = folder.entries
+    if not isinstance(entries, dict):
+        return
+    folder.doc["entries"] = {path: entries[path] for path in sorted_entry_paths(entries)}
 
 
 def _dump(folder: Folder) -> str:

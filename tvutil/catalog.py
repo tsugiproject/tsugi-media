@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from tvutil.yamlio import YamlError, load_file, write_file
+from tvutil.yamlio import YamlError, load_file, sorted_entry_paths, write_file
 
 VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpg", ".mpeg"}
 CAPTION_EXT = {".vtt", ".srt"}
@@ -418,6 +418,16 @@ def text_of(value: Any) -> str:
     return str(value).strip()
 
 
+def format_elapsed(seconds: float) -> str:
+    """Clock text for a caption timing line: m:ss or h:mm:ss."""
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
 def entry_archived(entry: dict[str, Any]) -> bool:
     """True when media.yaml keeps the slot after the video was moved out."""
     value = entry.get("archived")
@@ -717,6 +727,9 @@ def today() -> str:
 
 def save(folder: Folder) -> None:
     write_file(folder.yaml_path, folder.preamble, folder.doc)
+    entries = folder.entries
+    if isinstance(entries, dict):
+        folder.doc["entries"] = {path: entries[path] for path in sorted_entry_paths(entries)}
 
 
 def _unsafe(relative: str) -> bool:

@@ -24,7 +24,7 @@ Videos can sit in the collection or in subfolders. The extensions `tv` reads are
 
 `captions/` mirrors the video path. `12-HTTP/12-HTTP-A.m4v` is captioned at `captions/12-HTTP/12-HTTP-A.vtt`. The `.srt` and `.txt` sit next to the WebVTT. Tsugi Video publishes the `.vtt` and does not transcribe a video that already has one.
 
-`whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Replacements are `incorrect => correct`. A tab in a replacement file is an error. `course_hint` in `media.yaml` is the first line of the Whisper prompt.
+`whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Replacements are `incorrect => correct`. A tab in a replacement file is an error. `course_hint` in `media.yaml` is the first line of the Whisper prompt. `caption_cleanup` in `media.yaml` names the Ollama caption-cleanup prompt for this collection.
 
 `captions/` and `whisper/` are never scanned for videos. A folder named `archive` at the top of the collection is also ignored, but retired videos now live outside the collection.
 
@@ -63,6 +63,8 @@ tv-media
 
 `LLAMA_MODEL` in the same file points `tv captions` at a GGUF for the AI draft. When it is unset, a single `.gguf` in `~/models` is used.
 
+`OLLAMA_URL`, `OLLAMA_MODEL`, and `OLLAMA_PROMPT` are optional. After Whisper writes captions, `tv captions --apply` asks that Ollama model to clean the SRT when the server is running and the model is already installed. Defaults are `http://localhost:11434` and `qwen3-coder:30b`. If `OLLAMA_PROMPT` names a prompt file, that collection prompt is used. Otherwise `caption_cleanup` in `media.yaml` names a prompt file in `whisper/` or next to `media.yaml`. If neither is set, cleanup uses the generic prompt in the tsugi-media checkout. When cleanup starts it prints the prompt file. The Whisper vocabulary and replacement lists are appended to that prompt when those files exist. After cleanup, the replacement rules run again on the `.srt`, `.vtt`, and `.txt`. A relative `OLLAMA_PROMPT` path is resolved from `MEDIA_ROOT`. Set `OLLAMA_MODEL` to empty to skip cleanup. A missing server, a missing model, a named prompt file that is missing, a lecture of 25 minutes or longer, or a reply that fails validation leaves the Whisper captions in place.
+
 `MEDIA_ARCHIVE` is the folder that receives a video the desktop app archives. A relative path is resolved from the collection folder. For `py4e-media`, that relative path is `../media-archive/py4e-archive`.
 
 ## A new collection
@@ -92,6 +94,9 @@ mkdir -p /path/to/media-archive/pyfree-archive
 export MEDIA_ROOT="/path/to/pyfree-media"
 export TSUGI_MEDIA="/path/to/tsugi-media"
 export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"
+export OLLAMA_URL=http://localhost:11434
+export OLLAMA_MODEL=qwen3-coder:30b
+# export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"
 
 PWD_NOW="$(pwd -P)"
 
@@ -122,11 +127,11 @@ tv init --apply --hint 'Python, pyfree'
 tv-media
 ```
 
-`tv init` is a dry run until `--apply`. Each new file gets an entry: `logical_key`, a title taken from the file name plus the length, `size`, `sha256`, `added_at` for that day, and duration and `container_creation` when `ffprobe` can read them. `container_creation` is the `creation_time` stored in the MOV or MP4 container. A file already named in `media.yaml` is left as it is, including its title and key.
+`tv init` is a dry run until `--apply`. Each new file gets an entry: `logical_key`, a title taken from the file name plus the length, `size`, `sha256`, `added_at` for that day, and duration and `container_creation` when `ffprobe` can read them. `container_creation` is the `creation_time` stored in the MOV or MP4 container. A file already named in `media.yaml` is left as it is, including its title and key. When `media.yaml` is saved, entries are written in folder/file order.
 
 `logical_key` is the public id. `12-HTTP/12-HTTP-A.m4v` becomes `12_HTTP_12_HTTP_A`. Edit the key in `media.yaml` when you want a shorter id such as `DJF26_12`. The key has to be unique inside the file, and it can use only letters, numbers, and `._-`.
 
-Then captions. `tv captions --apply` transcribes, then drafts the AI title, description, and tags from the transcript. The draft can take a long lecture transcript. If the transcript still does not fit the model context, the draft uses the start and end of the lecture. Whisper will still transcribe a longer recording. Omit `--apply` first when you want the list of what would run.
+Then captions. `tv captions --apply` transcribes, then drafts the AI title, description, and tags from the transcript. When Ollama is available, the SRT is cleaned before that draft. Each file prints how long Whisper, Ollama, and llama.cpp took. The draft can take a long lecture transcript. If the transcript still does not fit the model context, the draft uses the start and end of the lecture. Whisper will still transcribe a longer recording. Omit `--apply` first when you want the list of what would run.
 
 ```bash
 tv captions

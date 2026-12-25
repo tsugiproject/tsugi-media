@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from tvutil.captions import plan, transcribe
@@ -15,6 +16,7 @@ from tvutil.catalog import (
     apply_meta,
     check_folder,
     check_summary_lines,
+    format_elapsed,
     open_folder,
     problems,
     save,
@@ -352,6 +354,7 @@ def _captions(folder, *, apply: bool, force: bool, only: list[str], model: str |
         return 0
     need_captions = force or any(state.startswith("transcribe") for _rel, state in caption_rows)
     failures = 0
+    started = time.monotonic()
     if need_captions:
         caption_failures, wrote = transcribe(folder, only=only, force=force)
         failures += caption_failures
@@ -364,6 +367,7 @@ def _captions(folder, *, apply: bool, force: bool, only: list[str], model: str |
         if drafted:
             save(folder)
             print(f"Wrote {folder.yaml_path}")
+    print(f"time  total {format_elapsed(time.monotonic() - started)}")
     return 1 if failures else 0
 
 

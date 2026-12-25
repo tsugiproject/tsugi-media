@@ -21,9 +21,20 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
-from tvutil.catalog import Folder, as_int, caption_rel, entry_map, file_sha256, text_of, title_clock, videos_in
+from tvutil.catalog import (
+    Folder,
+    as_int,
+    caption_rel,
+    entry_map,
+    file_sha256,
+    format_elapsed,
+    text_of,
+    title_clock,
+    videos_in,
+)
 
 AI_CAPTION_SHA = "ai_caption_sha256"
 
@@ -129,13 +140,16 @@ def describe(
             failures += 1
             continue
         print(f"run   {rel}")
+        started = time.monotonic()
         try:
             raw = draft_from_transcript(binary, chosen, hint, transcript, timeout)
             title, description, tags = parse_draft(raw)
         except SystemExit as exc:
             print(f"fail  {rel}  {exc}")
+            print(f"      time  llama.cpp {format_elapsed(time.monotonic() - started)}")
             failures += 1
             continue
+        llama_s = time.monotonic() - started
         entry = entry_map(folder.entries[rel], rel)
         placed = assign_draft(entry, title, description, prefix=ai_title_prefix(folder, rel))
         tag_field = assign_tags(entry, tags, text_of(folder.doc.get("extra_tags")))
@@ -145,6 +159,7 @@ def describe(
         print(f"      {placed}  {entry[placed]}")
         if tag_field:
             print(f"      {tag_field}  {entry[tag_field]}")
+        print(f"      time  llama.cpp {format_elapsed(llama_s)}")
     if wrote == 0 and failures == 0:
         print("Nothing to draft.")
     return failures, wrote

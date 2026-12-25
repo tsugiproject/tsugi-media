@@ -9,11 +9,12 @@ from pathlib import Path
 
 from datetime import date
 
-from tvutil.captions import apply_rules, load_rules, note_caption, plan as caption_plan
+from tvutil.captions import apply_rules, load_rules, note_caption, plan as caption_plan, replace_written
 from tvutil.catalog import (
     add_missing,
     apply_meta,
     file_sha256,
+    format_elapsed,
     logical_key_from_path,
     open_folder,
     problems,
@@ -56,13 +57,36 @@ class YamlTests(unittest.TestCase):
         again_preamble, again = loads(dumps(preamble, doc))
         self.assertEqual(again_preamble, preamble)
         self.assertEqual(again["course_hint"], doc["course_hint"])
-        self.assertEqual(again["entries"].keys(), doc["entries"].keys())
+        self.assertEqual(list(again["entries"]), sorted(doc["entries"], key=lambda path: (path.casefold(), path)))
         for path, entry in doc["entries"].items():
             self.assertEqual(again["entries"][path]["title"], entry["title"])
             self.assertEqual(again["entries"][path]["logical_key"], entry["logical_key"])
             self.assertEqual(again["entries"][path]["size"], entry["size"])
             self.assertEqual(again["entries"][path]["sha256"], entry["sha256"])
             self.assertEqual(again["entries"][path].get("description"), entry.get("description"))
+
+    def test_dump_writes_entries_in_folder_file_order(self) -> None:
+        doc = {
+            "entries": {
+                "05-Iterations/05-Iterations-Q-EX-05-01.mov": {"logical_key": "q"},
+                "05-Iterations/05-Iterations-A.m4v": {"logical_key": "a"},
+                "04-Functions/04-Functions-A.m4v": {"logical_key": "f"},
+            }
+        }
+        _preamble, loaded = loads(dumps([], doc))
+        self.assertEqual(
+            list(loaded["entries"]),
+            [
+                "04-Functions/04-Functions-A.m4v",
+                "05-Iterations/05-Iterations-A.m4v",
+                "05-Iterations/05-Iterations-Q-EX-05-01.mov",
+            ],
+        )
+
+    def test_format_elapsed_uses_clock_text(self) -> None:
+        self.assertEqual(format_elapsed(0), "0:00")
+        self.assertEqual(format_elapsed(75.4), "1:15")
+        self.assertEqual(format_elapsed(3661), "1:01:01")
 
     def test_php_parser_accepts_dump(self) -> None:
         preamble, doc = loads(SAMPLE.read_text(encoding="utf-8"))
@@ -423,6 +447,27 @@ class FolderTests(unittest.TestCase):
             cleaned = apply_rules(text, loaded, ".vtt")
             self.assertIn("The Tsugi server and Tsugi", cleaned)
             self.assertNotIn("TTsugi", cleaned)
+
+    def test_replacements_run_again_after_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = Path(tmp) / "clip"
+            rules = Path(tmp) / "sample-whisper-replacements.txt"
+            rules.write_text("try accept => try except\n", encoding="utf-8")
+            loaded = load_rules([rules])
+            stem.with_suffix(".srt").write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\nuse a try accept block\n",
+                encoding="utf-8",
+            )
+            stem.with_suffix(".vtt").write_text(
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nuse a try accept block\n",
+                encoding="utf-8",
+            )
+            stem.with_suffix(".txt").write_text("use a try accept block\n", encoding="utf-8")
+            replace_written(stem, loaded)
+            self.assertIn("try except", stem.with_suffix(".srt").read_text(encoding="utf-8"))
+            self.assertIn("try except", stem.with_suffix(".vtt").read_text(encoding="utf-8"))
+            self.assertIn("try except", stem.with_suffix(".txt").read_text(encoding="utf-8"))
+            self.assertIn("00:00:01,000 --> 00:00:02,000", stem.with_suffix(".srt").read_text(encoding="utf-8"))
 
 
 class DescribeTests(unittest.TestCase):

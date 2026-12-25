@@ -22,6 +22,7 @@ from tvutil.captions import (
     whisper_bin,
     whisper_model,
 )
+from tvutil.catalog import format_elapsed
 from tvutil.catalog import Folder, open_folder, text_of
 from tvutil.yamlio import YamlError
 
@@ -84,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     dest_stem = source.parent / source.stem
     print()
     sys.stdout.flush()
-    transcribe_to(
+    whisper_s, ollama_s = transcribe_to(
         source,
         dest_stem,
         whisper,
@@ -94,6 +95,12 @@ def main(argv: list[str] | None = None) -> int:
         live=True,
     )
     print()
+    print(
+        "time  "
+        f"whisper {format_elapsed(whisper_s)}  "
+        f"ollama {format_elapsed(ollama_s)}  "
+        f"file {format_elapsed(whisper_s + ollama_s)}"
+    )
     print("Done:")
     for suffix in (".txt", ".srt", ".vtt"):
         print(f"  {dest_stem.with_suffix(suffix)}")
