@@ -9,7 +9,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tvutil.whisper_one import collection_near, course_hint, find_named_upward, sidecar_near
+from tvutil.whisper_one import (
+    collection_near,
+    course_hint,
+    find_named_upward,
+    replacement_sidecars_near,
+    sidecar_near,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WHISPER_ONE = ROOT / "bin" / "whisper-one"
@@ -61,7 +67,7 @@ class WhisperOneTests(unittest.TestCase):
             whisper.mkdir()
             vocab = whisper / "dj4e-whisper-vocabulary.txt"
             vocab.write_text("Django\n", encoding="utf-8")
-            rules = whisper / "dj4e-whisper-replacements.txt"
+            rules = whisper / "dj4e-captions-replacements.txt"
             rules.write_text("d jango => Django\n", encoding="utf-8")
             (root / "media.yaml").write_text(
                 "course_hint: Django for Everybody\n"
@@ -82,7 +88,7 @@ class WhisperOneTests(unittest.TestCase):
                 [vocab.resolve()],
             )
             self.assertEqual(
-                sidecar_near(source, folder, "whisper_replacements", "whisper-replacements"),
+                replacement_sidecars_near(source, folder),
                 [rules.resolve()],
             )
 

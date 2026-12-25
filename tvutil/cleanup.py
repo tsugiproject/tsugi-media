@@ -254,7 +254,7 @@ def collection_vocabulary(start: Path) -> list[str]:
 
 def collection_replacements(start: Path) -> list[tuple[str, str]]:
     rules: list[tuple[str, str]] = []
-    for path in collection_sidecars(start, "whisper_replacements", "whisper-replacements"):
+    for path in collection_replacement_sidecars(start):
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -271,6 +271,18 @@ def collection_replacements(start: Path) -> list[tuple[str, str]]:
                 continue
             rules.append((left, right))
     return rules
+
+
+def collection_replacement_sidecars(start: Path) -> list[Path]:
+    """Caption replacement files, preferring the captions-replacements name."""
+    for yaml_key, needle in (
+        ("captions_replacements", "captions-replacements"),
+        ("whisper_replacements", "whisper-replacements"),
+    ):
+        found = collection_sidecars(start, yaml_key, needle)
+        if found:
+            return found
+    return []
 
 
 def collection_sidecars(start: Path, yaml_key: str, needle: str) -> list[Path]:

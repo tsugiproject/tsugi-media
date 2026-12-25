@@ -416,7 +416,7 @@ class OllamaCleanupTests(unittest.TestCase):
                 "# course terms\n" + "\n".join(vocab_lines) + "\n",
                 encoding="utf-8",
             )
-            (whisper / "py4e-whisper-replacements.txt").write_text(
+            (whisper / "py4e-captions-replacements.txt").write_text(
                 "# rules\ntry accept => try except\n",
                 encoding="utf-8",
             )

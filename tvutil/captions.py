@@ -94,7 +94,7 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bo
 
     prompt, kept, skipped = build_prompt(folder)
     vocab = find_sidecar(folder, "whisper_vocabulary", "whisper-vocabulary")
-    rules_paths = find_sidecar(folder, "whisper_replacements", "whisper-replacements")
+    rules_paths = find_replacement_sidecars(folder)
     print(f"whisper: {whisper}")
     print(f"model:   {model}")
     if prompt:
@@ -197,6 +197,18 @@ def build_prompt(folder: Folder) -> tuple[str, int, int]:
     hint = text_of(folder.doc.get("course_hint"))
     terms = load_vocab_terms(find_sidecar(folder, "whisper_vocabulary", "whisper-vocabulary"))
     return fit_prompt(hint, terms)
+
+
+def find_replacement_sidecars(folder: Folder) -> list[Path]:
+    """Caption replacement files, preferring the captions-replacements name."""
+    for yaml_key, needle in (
+        ("captions_replacements", "captions-replacements"),
+        ("whisper_replacements", "whisper-replacements"),
+    ):
+        found = find_sidecar(folder, yaml_key, needle)
+        if found:
+            return found
+    return []
 
 
 def find_sidecar(folder: Folder, yaml_key: str, needle: str) -> list[Path]:

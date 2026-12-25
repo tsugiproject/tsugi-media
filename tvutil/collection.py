@@ -53,6 +53,7 @@ COLLECTION_FIELDS = (
     "extra_description",
     "whisper_vocabulary",
     "whisper_replacements",
+    "captions_replacements",
     "caption_cleanup",
 )
 KALTURA_COLLECTION_FIELDS = (

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from tvutil.captions import (
+    find_replacement_sidecars,
     find_sidecar,
     fit_prompt,
     load_rules,
@@ -35,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Usage: {prog} <media-file>")
         print("Writes .txt, .srt, and .vtt next to the input.")
         print("Prints the transcript as Whisper decodes it.")
-        print("Uses *whisper-vocabulary* for the prompt and *whisper-replacements* after.")
+        print("Uses *whisper-vocabulary* for the prompt and *captions-replacements* after.")
         return 0 if argv and argv[0] in ("-h", "--help") else 1
     if len(argv) != 1:
         print(f"Usage: {prog} <media-file>", file=sys.stderr)
@@ -54,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     folder = collection_near(source)
     hint = course_hint(folder)
     vocab = sidecar_near(source, folder, "whisper_vocabulary", "whisper-vocabulary")
-    rules_paths = sidecar_near(source, folder, "whisper_replacements", "whisper-replacements")
+    rules_paths = replacement_sidecars_near(source, folder)
     prompt, kept, skipped = fit_prompt(hint, load_vocab_terms(vocab))
     rules = load_rules(rules_paths)
     use_prompt = supports_prompt(whisper)
@@ -129,6 +130,24 @@ def course_hint(folder: Folder | None) -> str:
     if folder is not None:
         return text_of(folder.doc.get("course_hint"))
     return ""
+
+
+def replacement_sidecars_near(source: Path, folder: Folder | None) -> list[Path]:
+    """Caption replacements near a file, including the older whisper-replacements name."""
+    if folder is not None:
+        found = find_replacement_sidecars(folder)
+        if found:
+            return found
+        named = text_of(folder.doc.get("captions_replacements")) or text_of(
+            folder.doc.get("whisper_replacements")
+        )
+        if named:
+            return []
+    for needle in ("captions-replacements", "whisper-replacements"):
+        found = find_named_upward(source.parent, needle)
+        if found:
+            return found
+    return []
 
 
 def sidecar_near(

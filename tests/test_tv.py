@@ -429,7 +429,7 @@ class FolderTests(unittest.TestCase):
 
     def test_replacements_leave_timestamps_alone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            rules = Path(tmp) / "sample-whisper-replacements.txt"
+            rules = Path(tmp) / "sample-captions-replacements.txt"
             rules.write_text("Django => django\n00:00:01.000 => nope\n", encoding="utf-8")
             loaded = load_rules([rules])
             text = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nLearn Django\n"
@@ -440,7 +440,7 @@ class FolderTests(unittest.TestCase):
 
     def test_replacement_does_not_rewrite_the_corrected_word(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            rules = Path(tmp) / "sample-whisper-replacements.txt"
+            rules = Path(tmp) / "sample-captions-replacements.txt"
             rules.write_text("TTsugi => Tsugi\nsugi => Tsugi\n", encoding="utf-8")
             loaded = load_rules([rules])
             text = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nThe TTsugi server and sugi\n"
@@ -451,7 +451,7 @@ class FolderTests(unittest.TestCase):
     def test_replacements_run_again_after_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             stem = Path(tmp) / "clip"
-            rules = Path(tmp) / "sample-whisper-replacements.txt"
+            rules = Path(tmp) / "sample-captions-replacements.txt"
             rules.write_text("try accept => try except\n", encoding="utf-8")
             loaded = load_rules([rules])
             stem.with_suffix(".srt").write_text(

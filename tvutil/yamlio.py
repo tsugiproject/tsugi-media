@@ -192,7 +192,13 @@ def _unescape(value: str) -> str:
 
 def _order_document(doc: Doc) -> Doc:
     ordered: Doc = {}
-    for key in ("course_hint", "whisper_vocabulary", "whisper_replacements", "caption_cleanup"):
+    for key in (
+        "course_hint",
+        "whisper_vocabulary",
+        "whisper_replacements",
+        "captions_replacements",
+        "caption_cleanup",
+    ):
         if key in doc:
             ordered[key] = doc[key]
     for key, value in doc.items():
