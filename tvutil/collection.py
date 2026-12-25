@@ -416,6 +416,10 @@ def media_env_template(root: Path) -> str:
         "export OLLAMA_URL=http://localhost:11434\n"
         "export OLLAMA_MODEL=qwen3-coder:30b\n"
         '# export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"\n'
+        "# Caption segmentation defaults. Set WHISPER_MAX_LEN=0 or CAPTION_LINE_WIDTH=0 to disable.\n"
+        "# export WHISPER_MAX_LEN=72\n"
+        "# export WHISPER_SPLIT_ON_WORD=true\n"
+        "# export CAPTION_LINE_WIDTH=36\n"
         "\n"
         'PWD_NOW="$(pwd -P)"\n'
         "\n"
@@ -558,7 +562,7 @@ def discovered_files(collection: Collection) -> list[str]:
     return [rel for rel in videos_in(collection.folder.path) if rel not in collection.folder.entries]
 
 
-RESERVED_FOLDERS = {"captions", "whisper", "archive"}
+RESERVED_FOLDERS = {"captions", "whisper", "kaltura", "archive"}
 
 
 def folders_in(collection: Collection) -> list[str]:
@@ -567,7 +571,7 @@ def folders_in(collection: Collection) -> list[str]:
     root = collection.path
     for dirpath, dirnames, _filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root)
-        skip = {"captions", "whisper"}
+        skip = {"captions", "whisper", "kaltura"}
         if rel_dir == Path("."):
             skip.add("archive")
         dirnames[:] = sorted(name for name in dirnames if not name.startswith(".") and name not in skip)

@@ -1,6 +1,6 @@
 # tsugi-media
 
-Tools for one folder that you upload into [Tsugi Video](https://github.com/csev/tsugi-video): the videos, `media.yaml` beside them, and optional captions. There is no course site, no `lessons.json`, no YouTube, and no Kaltura.
+Tools for one folder that you upload into [Tsugi Video](https://github.com/csev/tsugi-video): the videos, `media.yaml` beside them, and optional captions. There is no course site, no `lessons.json`, and no YouTube upload. Kaltura is only used to download captions for comparison.
 
 `media-util` (`~/htdocs/media-util`) stays the toolchain for a full course: lessons, playlists, and hosting ids. Use this repo when the folder itself is the collection.
 
@@ -14,6 +14,7 @@ SX64-2026-Fall-Media/
   media.yaml
   2026-11-16-Week12.m4v
   captions/2026-11-16-Week12.vtt    # optional; the video skips Whisper when captions exist
+  kaltura/2026-11-16-Week12.srt     # optional; downloaded Kaltura captions for comparison
   whisper/dj4e-whisper-vocabulary.txt
   whisper/dj4e-captions-replacements.txt
 ```
@@ -32,7 +33,7 @@ bin/install-macos.sh
 
 Re-run it whenever you like. It installs `ffmpeg`, `whisper-cpp`, and `llama.cpp` with Homebrew when those commands are missing, downloads `~/models/ggml-medium.bin` and `~/models/Qwen3-4B-Q4_K_M.gguf` when those files are missing, and links `tv` and `whisper-one` into `~/bin`. Python 3.9+ has to already be on `PATH`. `init` uses only the standard library. `check` probes each video with `ffprobe`. `ffprobe` also fills in duration.
 
-`WHISPER_MODEL` or `MODEL` overrides the Whisper model. `WHISPER` overrides `whisper-cli`. `LLAMA_MODEL` overrides the Qwen file. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset. `OLLAMA_URL`, `OLLAMA_MODEL`, and `OLLAMA_PROMPT` control optional caption cleanup.
+`WHISPER_MODEL` or `MODEL` overrides the Whisper model. `WHISPER` overrides `whisper-cli`. `LLAMA_MODEL` overrides the Qwen file. A single `.gguf` in `~/models` is used when `LLAMA_MODEL` is unset. `OLLAMA_URL`, `OLLAMA_MODEL`, and `OLLAMA_PROMPT` control optional caption cleanup. `WHISPER_MAX_LEN`, `WHISPER_SPLIT_ON_WORD`, and `CAPTION_LINE_WIDTH` control caption segmentation. Defaults are 72, true, and 36.
 
 Browser QA is optional and stays out of that install:
 
@@ -68,6 +69,8 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv meta` | Show a size or sha256 that differs from the file, a missing duration or `container_creation`, and a blank logical_key. A matching size is not re-hashed. A duration or `container_creation` that is already stored is left as it is, unless the size changed. |
 | `tv meta --apply` | Write that metadata. Tags, descriptions, and every other field stay put. A title or AI title that already ends with a duration, as in `Owned rows (7:54)`, gets that clock from the file. A title with no clock is left alone. A logical_key that is already set is not replaced. A size change also refreshes duration and `container_creation`, and sets `added_at` to today. |
 | `tv meta --all --apply` | Re-hash every file and refresh duration and `container_creation`. A title or AI title that already ends with a duration gets that clock from the file. `--only` limits that to one video. `added_at` stays unless the size changed. |
+| `tv kaltura` | Match this collection to its Kaltura playlist and list the caption files that would land in `kaltura/`. |
+| `tv kaltura --apply` | Download those captions. A stored `kaltura_id` is used when it is set. Otherwise the Kaltura title or file name is matched with the local title or file name, and the durations have to be within two seconds. |
 | `tv captions` | List videos that still need `captions/<same-path>.vtt`, videos whose file size no longer matches `caption_media_size`, and transcripts that can draft an AI title and description. |
 | `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper`. Then draft AI title, description, and tags from the transcript. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |
@@ -88,7 +91,11 @@ Finished WebVTT goes to `captions/` with the same folders and file name as the v
 
 Vocabulary is one term per line. Replacement rules are `incorrect => correct`. Tabs are an error. The files live in `whisper/` (or next to `media.yaml`) and their names contain `whisper-vocabulary` or `captions-replacements`. `course_hint` is first in the Whisper prompt. Terms that would overflow the prompt are dropped from the end.
 
+Whisper is asked for shorter segments by default: `--max-len 72` and `--split-on-word`. Override those with `WHISPER_MAX_LEN` and `WHISPER_SPLIT_ON_WORD` in `media.env`. `WHISPER_MAX_LEN=0` leaves Whisper's own segment length. After vocabulary replacements and optional LLM cleanup, SRT and VTT cues are wrapped to `CAPTION_LINE_WIDTH` characters, default 36. The wrap prefers one or two lines, breaks on words, and prefers punctuation when that still fills the line. A long word or a cue that cannot fit stays intact. Only whitespace changes. Cue numbers, timestamps, and segment boundaries stay. `CAPTION_LINE_WIDTH=0` turns wrapping off. [media.env.example](media.env.example) lists these variables.
+
 After Whisper writes the SRT, Tsugi Media can clean the captions with a local Ollama model. This step is optional. `OLLAMA_URL` defaults to `http://localhost:11434` and `OLLAMA_MODEL` defaults to `qwen3-coder:30b`. An empty `OLLAMA_MODEL` turns cleanup off. If `OLLAMA_PROMPT` names a collection prompt file, that file is used. Otherwise `caption_cleanup` in `media.yaml` names a prompt in the collection. If neither is set, cleanup uses the generic prompt in `tvutil/caption_cleanup.txt`. When cleanup starts it prints the prompt file. The tool checks that Ollama is running and that the model is already installed. It does not start Ollama or download a model. The SRT is sent with the prompt and no source code. The same Whisper vocabulary and replacement files are appended as reference lists, including vocabulary terms Whisper skipped for length. On success the SRT is replaced, and the matching `.vtt` and `.txt` are updated so Tsugi Video and the AI draft see the same words. Replacement rules then run again on those three files, so a known mistake Ollama put back is still corrected. Each file prints how many SRT cues the replacement rules changed before cleanup and again after cleanup. If Ollama is missing, a named prompt file is missing, the lecture is 25 minutes or longer, the captions do not fit the context window, inference fails, or the reply does not list every caption ID once in order, the Whisper files stay as they are.
+
+`tv kaltura` reads `kaltura_partner_id`, `kaltura_service_url`, and `kaltura_playlist_id` from `media.yaml`. It starts an anonymous Kaltura widget session. It does not need a partner secret. The downloaded files go in `kaltura/` with the same folders and file names as `captions/`, so a Kaltura caption can sit beside the Whisper caption for the same video. When both files exist, the command prints the cue counts. Edited English captions are preferred over automatic ones. Existing files in `kaltura/` are left alone unless you pass `--force`. `tv check` does not treat `kaltura/` as collection captions.
 
 `whisper-one` is the same Whisper pass for a file that is not in a collection. Run it from any directory:
 
@@ -96,7 +103,7 @@ After Whisper writes the SRT, Tsugi Media can clean the captions with a local Ol
 whisper-one lecture.mp4
 ```
 
-That writes `lecture.txt`, `lecture.srt`, and `lecture.vtt` beside the input, and prints each transcript segment as Whisper decodes it. It does not read or write `media.yaml`, and it does not put files in `captions/`. Vocabulary and replacements are taken from a nearby collection when `media.yaml` is above the file. Otherwise it walks up from the file, then `$MEDIA_ROOT`, the current directory, and `~/whisper-vocabulary*` / `~/captions-replacements*`. `COURSE_HINT` overrides `course_hint` when it is set. The same optional Ollama cleanup runs after Whisper writes those files, and the replacement rules run again after that cleanup.
+That writes `lecture.txt`, `lecture.srt`, and `lecture.vtt` beside the input, and prints each transcript segment as Whisper decodes it. It does not read or write `media.yaml`, and it does not put files in `captions/`. Vocabulary and replacements are taken from a nearby collection when `media.yaml` is above the file. Otherwise it walks up from the file, then `$MEDIA_ROOT`, the current directory, and `~/whisper-vocabulary*` / `~/captions-replacements*`. `COURSE_HINT` overrides `course_hint` when it is set. The same Whisper segmentation, optional Ollama cleanup, replacement rules, and line wrapping run after Whisper writes those files.
 
 ## Titles and descriptions
 

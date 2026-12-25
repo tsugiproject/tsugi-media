@@ -65,7 +65,7 @@ class ManualTests(unittest.TestCase):
         self.assertIn("clicking Help", text)
         commands = command_help()
         self.assertTrue(text.endswith(commands))
-        for name in ("new", "check", "init", "meta", "captions", "all", "qa", "help"):
+        for name in ("new", "check", "init", "meta", "kaltura", "captions", "all", "qa", "help"):
             self.assertIn(name, commands)
         self.assertIn("positional arguments:", help_text())
         self.assertNotIn("\x1b", text)

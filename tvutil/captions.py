@@ -19,9 +19,11 @@ from pathlib import Path
 
 from tvutil.catalog import Folder, as_int, caption_rel, entry_map, format_elapsed, text_of, videos_in
 from tvutil.cleanup import cleanup_written, parse_srt
+from tvutil.wrap import caption_line_width, wrap_written
 
 PROMPT_LIMIT = 224
 VOCAB_PREFIX = ". Technical vocabulary: "
+DEFAULT_WHISPER_MAX_LEN = 72
 
 
 def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str]]:
@@ -77,6 +79,38 @@ def whisper_model() -> Path:
     return model
 
 
+def whisper_max_len() -> int:
+    """Maximum Whisper segment length. WHISPER_MAX_LEN=0 turns the limit off."""
+    return _env_int("WHISPER_MAX_LEN", DEFAULT_WHISPER_MAX_LEN)
+
+
+def whisper_split_on_word() -> bool:
+    """Whether Whisper should split segments on words. Default is true."""
+    raw = os.environ.get("WHISPER_SPLIT_ON_WORD")
+    if raw is None or raw.strip() == "":
+        return True
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def whisper_cmd(
+    whisper: str,
+    model: Path,
+    wav: Path,
+    base: Path,
+    prompt: str,
+) -> list[str]:
+    """whisper-cli arguments, including the configured segmentation flags."""
+    cmd = [whisper, "-m", str(model), "-f", str(wav), "-of", str(base), "-otxt", "-ovtt", "-osrt"]
+    max_len = whisper_max_len()
+    if max_len > 0:
+        cmd.extend(["--max-len", str(max_len)])
+    if whisper_split_on_word():
+        cmd.append("--split-on-word")
+    if prompt:
+        cmd.extend(["--prompt", prompt])
+    return cmd
+
+
 def require_ffmpeg() -> None:
     if shutil.which("ffmpeg") is None:
         raise SystemExit("ffmpeg is not on PATH.")
@@ -97,6 +131,7 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bo
     rules_paths = find_replacement_sidecars(folder)
     print(f"whisper: {whisper}")
     print(f"model:   {model}")
+    print(caption_settings_line())
     if prompt:
         print(f"prompt:  {kept} vocabulary terms" + (f", {skipped} skipped for length" if skipped else ""))
     else:
@@ -341,9 +376,7 @@ def transcribe_to(
         if extract.returncode != 0 or not wav.is_file():
             err = extract.stderr.decode("utf-8", "replace").strip()
             raise SystemExit(err or "ffmpeg failed")
-        cmd = [whisper, "-m", str(model), "-f", str(wav), "-of", str(base), "-otxt", "-ovtt", "-osrt"]
-        if prompt:
-            cmd.extend(["--prompt", prompt])
+        cmd = whisper_cmd(whisper, model, wav, base, prompt)
         if live:
             result = subprocess.run(cmd, stdin=subprocess.DEVNULL)
             if result.returncode != 0:
@@ -374,6 +407,7 @@ def transcribe_to(
     whisper_s = time.monotonic() - whisper_started
     ollama_s = cleanup_written(dest_stem)
     print_replacement_count(replace_written(dest_stem, rules), "after cleanup")
+    wrap_written(dest_stem)
     return whisper_s, ollama_s
 
 
@@ -430,6 +464,26 @@ def _replace_once(line: str, rules: list[tuple[str, str]]) -> str:
         r"(?<!\w)(?:" + "|".join(re.escape(src) for src in mapping) + r")(?!\w)"
     )
     return pattern.sub(lambda match: mapping[match.group(0)], line)
+
+
+def caption_settings_line() -> str:
+    """One log line for Whisper segmentation and caption wrapping."""
+    max_len = whisper_max_len()
+    width = caption_line_width()
+    split = "on" if whisper_split_on_word() else "off"
+    length = str(max_len) if max_len > 0 else "off"
+    wrap = str(width) if width > 0 else "off"
+    return f"captions: max-len {length}, split-on-word {split}, line width {wrap}"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise SystemExit(f"{name} must be an integer") from exc
 
 
 def _caption_meta(line: str) -> bool:

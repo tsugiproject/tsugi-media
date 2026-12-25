@@ -16,6 +16,7 @@ SX64-2026-Fall-Media/
   captions/2026-11-16-Week12.srt
   captions/2026-11-16-Week12.txt
   captions/12-HTTP/12-HTTP-A.vtt
+  kaltura/12-HTTP/12-HTTP-A.srt
   whisper/dj4e-whisper-vocabulary.txt
   whisper/dj4e-captions-replacements.txt
 ```
@@ -24,9 +25,11 @@ Videos can sit in the collection or in subfolders. The extensions `tv` reads are
 
 `captions/` mirrors the video path. `12-HTTP/12-HTTP-A.m4v` is captioned at `captions/12-HTTP/12-HTTP-A.vtt`. The `.srt` and `.txt` sit next to the WebVTT. Tsugi Video publishes the `.vtt` and does not transcribe a video that already has one.
 
+`kaltura/` is the same layout for captions downloaded from Kaltura. `tv kaltura --apply` writes those files so they can be compared with `captions/`. Tsugi Video does not read `kaltura/`.
+
 `whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Caption replacements are `incorrect => correct`. A tab in a replacement file is an error. `course_hint` in `media.yaml` is the first line of the Whisper prompt. `caption_cleanup` in `media.yaml` names the Ollama caption-cleanup prompt for this collection.
 
-`captions/` and `whisper/` are never scanned for videos. A folder named `archive` at the top of the collection is also ignored, but retired videos now live outside the collection.
+`captions/`, `kaltura/`, and `whisper/` are never scanned for videos. A folder named `archive` at the top of the collection is also ignored, but retired videos now live outside the collection.
 
 The archive folder is named by `MEDIA_ARCHIVE` in `media.env`. Several collections can share one parent folder, with a subdirectory for each collection. For `py4e-media` that folder is `media-archive/py4e-archive`, next to the collection folders:
 
@@ -59,11 +62,15 @@ tv-media
 
 `tv check` is the pre-upload look at the folder. It compares `media.yaml` with the files, probes each video with `ffprobe`, and reads the first lines of every `.vtt` and `.srt`. A JPEG renamed to `.mov` is a failure. A caption file that does not look like WebVTT or SRT is a failure. The summary counts how many files passed those probes. Check in `tv-media` runs the same checks. Run Check right before upload.
 
+`tv kaltura` uses `kaltura_partner_id`, `kaltura_service_url`, and `kaltura_playlist_id` in `media.yaml`. A stored `kaltura_id` on an entry is the first match. When that field is blank, the Kaltura title or file name is compared with the local title and file name, and the durations have to be close.
+
 `tv new` writes that file for a new collection. `course_hint` stays in `media.yaml`. A new shell needs `source` again. A path on the command line overrides `MEDIA_ROOT`.
 
 `LLAMA_MODEL` in the same file points `tv captions` at a GGUF for the AI draft. When it is unset, a single `.gguf` in `~/models` is used.
 
 `OLLAMA_URL`, `OLLAMA_MODEL`, and `OLLAMA_PROMPT` are optional. After Whisper writes captions, `tv captions --apply` asks that Ollama model to clean the SRT when the server is running and the model is already installed. Defaults are `http://localhost:11434` and `qwen3-coder:30b`. If `OLLAMA_PROMPT` names a prompt file, that collection prompt is used. Otherwise `caption_cleanup` in `media.yaml` names a prompt file in `whisper/` or next to `media.yaml`. If neither is set, cleanup uses the generic prompt in the tsugi-media checkout. When cleanup starts it prints the prompt file. The Whisper vocabulary and caption replacement lists are appended to that prompt when those files exist. After cleanup, the replacement rules run again on the `.srt`, `.vtt`, and `.txt`. Each file prints how many SRT cues those rules changed before cleanup and after cleanup. A relative `OLLAMA_PROMPT` path is resolved from `MEDIA_ROOT`. Set `OLLAMA_MODEL` to empty to skip cleanup. A missing server, a missing model, a named prompt file that is missing, a lecture of 25 minutes or longer, or a reply that fails validation leaves the Whisper captions in place.
+
+`WHISPER_MAX_LEN`, `WHISPER_SPLIT_ON_WORD`, and `CAPTION_LINE_WIDTH` are optional overrides. The defaults are `72`, `true`, and `36`. Whisper is started with `--max-len` and `--split-on-word` from those values. After replacements and optional cleanup, SRT and VTT lines wrap to the configured width. Cue numbers, timestamps, words, and punctuation stay. `WHISPER_MAX_LEN=0` or `CAPTION_LINE_WIDTH=0` turns that step off. [media.env.example](../media.env.example) shows the variables.
 
 `MEDIA_ARCHIVE` is the folder that receives a video the desktop app archives. A relative path is resolved from the collection folder. For `py4e-media`, that relative path is `../media-archive/py4e-archive`.
 
@@ -97,6 +104,9 @@ export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"
 export OLLAMA_URL=http://localhost:11434
 export OLLAMA_MODEL=qwen3-coder:30b
 # export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"
+# export WHISPER_MAX_LEN=72
+# export WHISPER_SPLIT_ON_WORD=true
+# export CAPTION_LINE_WIDTH=36
 
 PWD_NOW="$(pwd -P)"
 
@@ -131,7 +141,7 @@ tv-media
 
 `logical_key` is the public id. `12-HTTP/12-HTTP-A.m4v` becomes `12_HTTP_12_HTTP_A`. Edit the key in `media.yaml` when you want a shorter id such as `DJF26_12`. The key has to be unique inside the file, and it can use only letters, numbers, and `._-`.
 
-Then captions. `tv captions --apply` transcribes, then drafts the AI title, description, and tags from the transcript. When Ollama is available, the SRT is cleaned before that draft. Each file prints how long Whisper, Ollama, and llama.cpp took. The draft can take a long lecture transcript. If the transcript still does not fit the model context, the draft uses the start and end of the lecture. Whisper will still transcribe a longer recording. Omit `--apply` first when you want the list of what would run.
+Then captions. `tv captions --apply` transcribes, then drafts the AI title, description, and tags from the transcript. When Ollama is available, the SRT is cleaned before that draft. After replacements and cleanup, the SRT and VTT lines are wrapped. Each file prints how long Whisper, Ollama, and llama.cpp took. The draft can take a long lecture transcript. If the transcript still does not fit the model context, the draft uses the start and end of the lecture. Whisper will still transcribe a longer recording. Omit `--apply` first when you want the list of what would run.
 
 ```bash
 tv captions

@@ -61,6 +61,15 @@ def build_parser() -> argparse.ArgumentParser:
     meta.add_argument("--all", action="store_true", help="Re-hash every file, even when the size matches.")
     meta.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
+    kaltura = sub.add_parser(
+        "kaltura",
+        help="Download Kaltura captions into kaltura/, matching the captions/ layout",
+    )
+    _folder_arg(kaltura)
+    kaltura.add_argument("--apply", action="store_true", help="Download captions. The default lists the matches.")
+    kaltura.add_argument("--force", action="store_true", help="Replace caption files that are already in kaltura/.")
+    kaltura.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
     captions = sub.add_parser(
         "captions",
         help="Transcribe into captions/, then draft AI title, description, and tags",
@@ -188,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
             print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
             return 1
         return _write(folder, apply_meta(folder, only=args.only, everything=args.all), apply=args.apply)
+    if args.cmd == "kaltura":
+        return _kaltura(folder, apply=args.apply, force=args.force, only=args.only)
     if args.cmd == "captions":
         return _captions(
             folder,
@@ -339,6 +350,21 @@ def _draft_ready(folder, *, only: list[str], force: bool, model: str | None) -> 
         model=model,
         timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
     )
+
+
+def _kaltura(folder, *, apply: bool, force: bool, only: list[str]) -> int:
+    from tvutil.kaltura import KalturaClient, KalturaError, collection_kaltura, pull
+
+    if not folder.exists:
+        print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
+        return 1
+    try:
+        partner, service, _playlist = collection_kaltura(folder)
+        client = KalturaClient(partner, service)
+        return pull(folder, client, apply=apply, force=force, only=only)
+    except KalturaError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
 
 def _captions(folder, *, apply: bool, force: bool, only: list[str], model: str | None) -> int:

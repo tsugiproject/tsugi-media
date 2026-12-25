@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from tvutil.captions import (
+    caption_settings_line,
     find_replacement_sidecars,
     find_sidecar,
     fit_prompt,
@@ -63,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Processing: {source}")
     print(f"whisper:    {whisper}")
     print(f"model:      {model}")
+    print(caption_settings_line())
     if hint:
         print(f"hint:       {hint}")
     else:
