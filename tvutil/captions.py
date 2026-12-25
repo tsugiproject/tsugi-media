@@ -18,8 +18,13 @@ from datetime import date
 from pathlib import Path
 
 from tvutil.catalog import Folder, as_int, caption_rel, entry_map, format_elapsed, text_of, videos_in
-from tvutil.cleanup import cleanup_written, parse_srt
+from tvutil.cleanup import cleanup_written, parse_srt, parse_vtt, reconstruct_srt
 from tvutil.wrap import caption_line_width, wrap_written
+
+CROSS_CUE_GAP = 1.0
+_CUE_TIME = re.compile(
+    r"(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})"
+)
 
 PROMPT_LIMIT = 224
 VOCAB_PREFIX = ". Technical vocabulary: "
@@ -292,6 +297,16 @@ def load_rules(paths: list[Path]) -> list[tuple[str, str]]:
 def apply_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
     if not rules or suffix not in {".vtt", ".srt", ".txt"}:
         return text
+    lined = _apply_line_rules(text, rules, suffix)
+    if suffix not in {".vtt", ".srt"}:
+        return lined
+    try:
+        return _apply_cross_cue_rules(lined, rules, suffix)
+    except ValueError:
+        return lined
+
+
+def _apply_line_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
     newline = "\r\n" if "\r\n" in text else "\n"
     ends = text.endswith(newline)
     lines = text.split(newline)
@@ -307,6 +322,21 @@ def apply_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
     if ends or cleaned:
         body += newline
     return body
+
+
+def _apply_cross_cue_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
+    """Replace a phrase that starts in one cue and finishes in the next."""
+    if suffix == ".srt":
+        cues = parse_srt(text)
+    else:
+        cues = parse_vtt(text)
+    texts = [cue.flat for cue in cues]
+    updated = _cross_cue_texts(cues, texts, rules)
+    if updated == texts:
+        return text
+    if suffix == ".srt":
+        return reconstruct_srt(text, cues, updated)
+    return _rebuild_vtt(text, cues, updated)
 
 
 def srt_cues_changed(before: str, after: str) -> int:
@@ -343,6 +373,7 @@ def replace_written(dest_stem: Path, rules: list[tuple[str, str]]) -> int:
             updated = apply_rules(original, rules, suffix)
             if updated != original:
                 path.write_text(updated, encoding="utf-8")
+    sync_txt_from_srt(dest_stem)
     after = srt_path.read_text(encoding="utf-8") if srt_path.is_file() else ""
     return srt_cues_changed(before, after)
 
@@ -399,6 +430,7 @@ def transcribe_to(
             if suffix == ".srt":
                 original_srt = text
             dest_stem.with_suffix(suffix).write_text(apply_rules(text, rules, suffix), encoding="utf-8")
+        sync_txt_from_srt(dest_stem)
         if not dest_vtt.is_file() or dest_vtt.stat().st_size == 0:
             raise SystemExit("caption file is empty")
         replaced_srt = dest_stem.with_suffix(".srt")
@@ -452,18 +484,123 @@ def _replace_once(line: str, rules: list[tuple[str, str]]) -> str:
 
     A short rule such as sugi => Tsugi must not rewrite Tsugi into TTsugi.
     """
-    if not rules:
+    mapping, pattern = _rule_pattern(rules)
+    if pattern is None:
         return line
+    return pattern.sub(lambda match: mapping[match.group(0)], line)
+
+
+def _rule_pattern(rules: list[tuple[str, str]]) -> tuple[dict[str, str], re.Pattern[str] | None]:
     mapping: dict[str, str] = {}
     for src, dst in rules:
         if src and src not in mapping:
             mapping[src] = dst
     if not mapping:
-        return line
+        return mapping, None
     pattern = re.compile(
         r"(?<!\w)(?:" + "|".join(re.escape(src) for src in mapping) + r")(?!\w)"
     )
-    return pattern.sub(lambda match: mapping[match.group(0)], line)
+    return mapping, pattern
+
+
+def _cross_cue_texts(cues: list, texts: list[str], rules: list[tuple[str, str]]) -> list[str]:
+    mapping, pattern = _rule_pattern(rules)
+    if pattern is None:
+        return texts
+    updated = list(texts)
+    for index in range(len(cues) - 1):
+        left = updated[index]
+        right = updated[index + 1]
+        if not left or not right:
+            continue
+        if _cue_gap(cues[index].timing, cues[index + 1].timing) > CROSS_CUE_GAP:
+            continue
+        combined = left + " " + right
+        match = _spanning_match(pattern, combined, len(left))
+        if match is None:
+            continue
+        consumed = match.end() - (len(left) + 1)
+        remainder = right[consumed:].lstrip()
+        if remainder == "":
+            continue
+        prefix = left[: match.start()]
+        updated[index] = prefix + mapping[match.group(0)]
+        updated[index + 1] = remainder
+    return updated
+
+
+def _spanning_match(pattern: re.Pattern[str], combined: str, left_len: int) -> re.Match[str] | None:
+    for match in pattern.finditer(combined):
+        if match.start() < left_len < match.end():
+            return match
+    return None
+
+
+def _cue_gap(left_timing: str, right_timing: str) -> float:
+    left_end = _timing_end(left_timing)
+    right_start = _timing_start(right_timing)
+    if left_end is None or right_start is None:
+        return 0.0
+    return right_start - left_end
+
+
+def _timing_start(timing: str) -> float | None:
+    left, _sep, _right = timing.partition("-->")
+    return _parse_cue_time(left)
+
+
+def _timing_end(timing: str) -> float | None:
+    _left, _sep, right = timing.partition("-->")
+    return _parse_cue_time(right)
+
+
+def _parse_cue_time(text: str) -> float | None:
+    match = _CUE_TIME.search(text)
+    if match is None:
+        return None
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2))
+    seconds = int(match.group(3))
+    millis = int(match.group(4))
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000
+
+
+def _rebuild_vtt(original: str, cues: list, texts: list[str]) -> str:
+    newline = "\r\n" if "\r\n" in original else "\n"
+    body = original[1:] if original.startswith("\ufeff") else original
+    lines = body.split(newline)
+    header_end = 0
+    for index, line in enumerate(lines):
+        if "-->" in line:
+            header_end = index
+            break
+        header_end = index + 1
+    header = newline.join(lines[:header_end]).rstrip()
+    blocks = [header] if header else ["WEBVTT"]
+    for cue, spoken in zip(cues, texts):
+        if spoken == cue.flat:
+            blocks.append(cue.raw)
+            continue
+        blocks.append(f"{cue.timing}{newline}{spoken}")
+    out = (newline + newline).join(blocks)
+    if original.endswith(newline) or original.endswith("\n") or blocks:
+        out += newline
+    if original.startswith("\ufeff"):
+        out = "\ufeff" + out
+    return out
+
+
+def sync_txt_from_srt(dest_stem: Path) -> None:
+    """Keep the transcript aligned with the SRT after a cross-cue replacement."""
+    srt_path = dest_stem.with_suffix(".srt")
+    txt_path = dest_stem.with_suffix(".txt")
+    if not srt_path.is_file() or not txt_path.is_file():
+        return
+    try:
+        cues = parse_srt(srt_path.read_text(encoding="utf-8"))
+    except ValueError:
+        return
+    txt_path.write_text("\n".join(cue.flat for cue in cues) + "\n", encoding="utf-8")
 
 
 def caption_settings_line() -> str:
