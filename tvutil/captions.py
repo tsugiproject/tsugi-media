@@ -378,6 +378,87 @@ def replace_written(dest_stem: Path, rules: list[tuple[str, str]]) -> int:
     return srt_cues_changed(before, after)
 
 
+def reapply_replacements(folder: Folder, *, apply: bool, only: list[str] | None = None) -> int:
+    """Re-run the collection replacement rules on captions already in captions/.
+
+    Dry run by default. Does not transcribe, clean with Ollama, or change
+    caption_by. After a write, SRT and VTT lines are wrapped again.
+    """
+    rules_paths = find_replacement_sidecars(folder)
+    rules = load_rules(rules_paths)
+    print(folder.path)
+    if rules_paths:
+        print("replacements: " + ", ".join(str(path.relative_to(folder.path)) for path in rules_paths))
+    else:
+        print("replacements: not found")
+        return 0
+    if not rules:
+        print("No replacement rules.")
+        return 0
+
+    wanted = set(only or [])
+    on_disk = set(videos_in(folder.path))
+    if wanted:
+        missing = sorted(wanted - on_disk)
+        if missing:
+            raise ValueError(f"{missing[0]} is not a video in this collection")
+
+    patched = 0
+    unchanged = 0
+    missing_captions = 0
+    for rel in videos_in(folder.path):
+        if wanted and rel not in wanted:
+            continue
+        dest_stem = _caption_stem(folder, rel)
+        if not _has_caption_files(dest_stem):
+            print(f"miss     {rel}  no captions")
+            missing_captions += 1
+            continue
+        count = _replacement_preview(dest_stem, rules)
+        if count == 0:
+            print(f"keep     {rel}")
+            unchanged += 1
+            continue
+        noun = "line" if count == 1 else "lines"
+        print(f"{'replace' if apply else 'would replace'}  {rel}  {count} caption {noun}")
+        if apply:
+            replace_written(dest_stem, rules)
+            wrap_written(dest_stem)
+        patched += 1
+
+    print(
+        f"{patched} patched, {unchanged} unchanged, {missing_captions} missing captions"
+    )
+    if not apply:
+        print("Dry run. Pass --apply to rewrite captions/.")
+    return 0
+
+
+def _caption_stem(folder: Folder, rel: str) -> Path:
+    stem = re.sub(r"\.[^/]+$", "", rel)
+    return folder.path / "captions" / stem
+
+
+def _has_caption_files(dest_stem: Path) -> bool:
+    return any(dest_stem.with_suffix(suffix).is_file() for suffix in (".srt", ".vtt", ".txt"))
+
+
+def _replacement_preview(dest_stem: Path, rules: list[tuple[str, str]]) -> int:
+    srt_path = dest_stem.with_suffix(".srt")
+    if srt_path.is_file():
+        before = srt_path.read_text(encoding="utf-8")
+        return srt_cues_changed(before, apply_rules(before, rules, ".srt"))
+    vtt_path = dest_stem.with_suffix(".vtt")
+    if vtt_path.is_file():
+        before = vtt_path.read_text(encoding="utf-8")
+        after = apply_rules(before, rules, ".vtt")
+        return 0 if before == after else 1
+    txt_path = dest_stem.with_suffix(".txt")
+    before = txt_path.read_text(encoding="utf-8")
+    after = apply_rules(before, rules, ".txt")
+    return 0 if before == after else 1
+
+
 def transcribe_to(
     source: Path,
     dest_stem: Path,

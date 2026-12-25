@@ -29,7 +29,7 @@ Videos can sit in the collection or in subfolders. The extensions `tv` reads are
 
 Kaltura upload clones live next to the collection, not inside it. `tv kaltura-upload --apply` APFS-clones every video that still has no `kaltura_id` into `../SX64-2026-Fall-Media-kaltura-upload/`. Each name starts with `collection` from `media.yaml`, then the nested path flattened with the same rules as `logical_key`, so `12-HTTP/12-HTTP-A.m4v` in collection `SX64` becomes `SX64_12_HTTP_12_HTTP_A.m4v`. The clones do not take a second copy of the video bytes. The sibling folder stays out of a Tsugi Video upload of the collection. Delete it after the Kaltura upload.
 
-`whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Caption replacements are `incorrect => correct`. A tab in a replacement file is an error. `course_hint` in `media.yaml` is the first line of the Whisper prompt. `caption_cleanup` in `media.yaml` names the Ollama caption-cleanup prompt for this collection.
+`whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Caption replacements are `incorrect => correct`. A tab in a replacement file is an error. `tv replace --apply` runs the current replacement rules again on the captions already in `captions/`. `course_hint` in `media.yaml` is the first line of the Whisper prompt. `caption_cleanup` in `media.yaml` names the Ollama caption-cleanup prompt for this collection.
 
 `captions/`, `kaltura/`, and `whisper/` are never scanned for videos. A folder named `archive` at the top of the collection is also ignored, but retired videos now live outside the collection.
 

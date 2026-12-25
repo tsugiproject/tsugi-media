@@ -78,6 +78,14 @@ def build_parser() -> argparse.ArgumentParser:
     _folder_arg(upload)
     upload.add_argument("--apply", action="store_true", help="Write the APFS clones. The default lists the files.")
 
+    replace = sub.add_parser(
+        "replace",
+        help="Re-apply caption replacements to the current captions/",
+    )
+    _folder_arg(replace)
+    replace.add_argument("--apply", action="store_true", help="Rewrite captions/. The default lists the files that would change.")
+    replace.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
     captions = sub.add_parser(
         "captions",
         help="Transcribe into captions/, then draft AI title, description, and tags",
@@ -209,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
         return _kaltura(folder, apply=args.apply, force=args.force, adopt=args.adopt, only=args.only)
     if args.cmd == "kaltura-upload":
         return _kaltura_upload(folder, apply=args.apply)
+    if args.cmd == "replace":
+        return _replace(folder, apply=args.apply, only=args.only)
     if args.cmd == "captions":
         return _captions(
             folder,
@@ -360,6 +370,19 @@ def _draft_ready(folder, *, only: list[str], force: bool, model: str | None) -> 
         model=model,
         timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
     )
+
+
+def _replace(folder, *, apply: bool, only: list[str]) -> int:
+    from tvutil.captions import reapply_replacements
+
+    if not folder.exists:
+        print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
+        return 1
+    try:
+        return reapply_replacements(folder, apply=apply, only=only)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
 
 def _kaltura_upload(folder, *, apply: bool) -> int:
