@@ -303,7 +303,11 @@ def kaltura_in_use(collection: Collection) -> bool:
         if key.startswith("kaltura_") and _field_set(value):
             return True
     for raw in collection.folder.entries.values():
-        if isinstance(raw, dict) and _field_set(raw.get("kaltura_id")):
+        if isinstance(raw, dict) and any(_field_set(raw.get(key)) for key in (
+            "kaltura_id",
+            "kaltura_caption_sha256",
+            "kaltura_caption_by",
+        )):
             return True
     return False
 
@@ -507,6 +511,8 @@ def extra_entry_fields(collection: Collection, rel: str) -> dict[str, Any]:
     extras = {key: value for key, value in values.items() if key not in ENTRY_KNOWN_FIELDS}
     if not kaltura_in_use(collection):
         extras.pop("kaltura_id", None)
+        extras.pop("kaltura_caption_sha256", None)
+        extras.pop("kaltura_caption_by", None)
     return extras
 
 

@@ -25,7 +25,7 @@ Videos can sit in the collection or in subfolders. The extensions `tv` reads are
 
 `captions/` mirrors the video path. `12-HTTP/12-HTTP-A.m4v` is captioned at `captions/12-HTTP/12-HTTP-A.vtt`. The `.srt` and `.txt` sit next to the WebVTT. Tsugi Video publishes the `.vtt` and does not transcribe a video that already has one.
 
-`kaltura/` is the same layout for captions downloaded from Kaltura. `tv kaltura --apply` writes those files so they can be compared with `captions/`. Tsugi Video does not read `kaltura/`.
+`kaltura/` is the same layout for captions downloaded from Kaltura. `tv kaltura --apply` writes the raw files there. Tsugi Video does not read `kaltura/`. `tv kaltura --apply --adopt` copies an edited track into `captions/` after replacements.
 
 `whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Caption replacements are `incorrect => correct`. A tab in a replacement file is an error. `course_hint` in `media.yaml` is the first line of the Whisper prompt. `caption_cleanup` in `media.yaml` names the Ollama caption-cleanup prompt for this collection.
 
@@ -62,7 +62,7 @@ tv-media
 
 `tv check` is the pre-upload look at the folder. It compares `media.yaml` with the files, probes each video with `ffprobe`, and reads the first lines of every `.vtt` and `.srt`. A JPEG renamed to `.mov` is a failure. A caption file that does not look like WebVTT or SRT is a failure. The summary counts how many files passed those probes. Check in `tv-media` runs the same checks. Run Check right before upload.
 
-`tv kaltura` uses `kaltura_partner_id`, `kaltura_service_url`, and `kaltura_playlist_id` in `media.yaml`. A stored `kaltura_id` on an entry is the first match. When that field is blank, the Kaltura title or file name is compared with the local title and file name, and the durations have to be close.
+`tv kaltura` uses `kaltura_partner_id`, `kaltura_service_url`, and `kaltura_playlist_id` in `media.yaml`. A stored `kaltura_id` on an entry is the first match. When that field is blank, the Kaltura title or file name is compared with the local title and file name, and the durations have to be close. `--apply` writes that id when it is blank, downloads the raw caption, and stores `kaltura_caption_sha256` and `kaltura_caption_by`. `captions/` stays put unless `--adopt` is also set. Each pull can run again after a new upload. `kaltura_caption_by` is `automatic` or `edited`. An unchanged hash leaves an adopted caption alone. An edited track is adopted into `captions/` after replacements, and that Rev caption stays until a later edited Kaltura file changes.
 
 `tv new` writes that file for a new collection. `course_hint` stays in `media.yaml`. A new shell needs `source` again. A path on the command line overrides `MEDIA_ROOT`.
 

@@ -66,8 +66,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Download Kaltura captions into kaltura/, matching the captions/ layout",
     )
     _folder_arg(kaltura)
-    kaltura.add_argument("--apply", action="store_true", help="Download captions. The default lists the matches.")
-    kaltura.add_argument("--force", action="store_true", help="Replace caption files that are already in kaltura/.")
+    kaltura.add_argument("--apply", action="store_true", help="Write kaltura_id, download captions, and store the raw hash. The default lists the matches.")
+    kaltura.add_argument("--adopt", action="store_true", help="Also write captions/ from the Kaltura track after replacements. Needs --apply to write.")
+    kaltura.add_argument("--force", action="store_true", help="Download again even when the raw Kaltura hash is unchanged. With --adopt, also re-adopt.")
     kaltura.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
     captions = sub.add_parser(
@@ -198,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return _write(folder, apply_meta(folder, only=args.only, everything=args.all), apply=args.apply)
     if args.cmd == "kaltura":
-        return _kaltura(folder, apply=args.apply, force=args.force, only=args.only)
+        return _kaltura(folder, apply=args.apply, force=args.force, adopt=args.adopt, only=args.only)
     if args.cmd == "captions":
         return _captions(
             folder,
@@ -352,7 +353,7 @@ def _draft_ready(folder, *, only: list[str], force: bool, model: str | None) -> 
     )
 
 
-def _kaltura(folder, *, apply: bool, force: bool, only: list[str]) -> int:
+def _kaltura(folder, *, apply: bool, force: bool, adopt: bool, only: list[str]) -> int:
     from tvutil.kaltura import KalturaClient, KalturaError, collection_kaltura, pull
 
     if not folder.exists:
@@ -361,7 +362,11 @@ def _kaltura(folder, *, apply: bool, force: bool, only: list[str]) -> int:
     try:
         partner, service, _playlist = collection_kaltura(folder)
         client = KalturaClient(partner, service)
-        return pull(folder, client, apply=apply, force=force, only=only)
+        code, wrote = pull(folder, client, apply=apply, force=force, adopt=adopt, only=only)
+        if apply and wrote:
+            save(folder)
+            print(f"Wrote {folder.yaml_path}")
+        return code
     except KalturaError as exc:
         print(str(exc), file=sys.stderr)
         return 1

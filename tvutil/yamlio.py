@@ -236,6 +236,9 @@ _ENTRY_FIRST = (
     "caption_at",
     "caption_by",
     "ai_caption_sha256",
+    "kaltura_id",
+    "kaltura_caption_sha256",
+    "kaltura_caption_by",
 )
 
 

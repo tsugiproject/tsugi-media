@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
 
-from tvutil.catalog import caption_files_in, open_folder, videos_in
+from tvutil.catalog import caption_files_in, open_folder, save, videos_in
 from tvutil.kaltura import (
     KalturaClient,
     LocalVideo,
     RemoteEntry,
+    caption_source,
     kaltura_rel,
     match_videos,
     pick_caption,
     pull,
+    should_adopt,
 )
 
 
 MINI_SRT = "1\n00:00:00,000 --> 00:00:01,000\nHello from Kaltura\n"
+AUTO_SRT = "1\n00:00:00,000 --> 00:00:01,000\nHello automatic\n"
+EDIT_SRT = "1\n00:00:00,000 --> 00:00:01,000\nHello from DJ free\n"
+EDIT_SRT_V2 = "1\n00:00:00,000 --> 00:00:01,000\nHello again from DJ free\n"
 
 
 class FakeClient(KalturaClient):
@@ -46,6 +52,17 @@ class FakeClient(KalturaClient):
 def write_collection(folder: Path, body: str) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "media.yaml").write_text(body, encoding="utf-8")
+
+
+def english_asset(caption_id: str, label: str, accuracy: int = 99) -> dict:
+    return {
+        "id": caption_id,
+        "status": 2,
+        "languageCode": "en",
+        "label": label,
+        "accuracy": accuracy,
+        "fileExt": "srt",
+    }
 
 
 class MatchTests(unittest.TestCase):
@@ -93,25 +110,13 @@ class CaptionChoiceTests(unittest.TestCase):
     def test_prefers_edited_english_over_automatic(self) -> None:
         chosen = pick_caption(
             [
-                {
-                    "id": "1_auto",
-                    "status": 2,
-                    "languageCode": "en",
-                    "label": "English Automatic",
-                    "accuracy": 96,
-                    "fileExt": "srt",
-                },
-                {
-                    "id": "1_edit",
-                    "status": 2,
-                    "languageCode": "en",
-                    "label": "English",
-                    "accuracy": 99,
-                    "fileExt": "srt",
-                },
+                english_asset("1_auto", "English Automatic", 96),
+                english_asset("1_edit", "English", 99),
             ]
         )
         self.assertEqual(chosen["id"], "1_edit")
+        self.assertEqual(caption_source(chosen), "edited")
+        self.assertEqual(caption_source(english_asset("1_auto", "English Automatic")), "automatic")
 
     def test_kaltura_path_mirrors_captions_layout(self) -> None:
         self.assertEqual(
@@ -119,9 +124,22 @@ class CaptionChoiceTests(unittest.TestCase):
             "kaltura/01-Origins/01-03-Origins-Digital.srt",
         )
 
+    def test_automatic_does_not_replace_whisper_or_rev(self) -> None:
+        whisper = LocalVideo("clip.m4v", "Clip", 60, "1_abc", caption_by="whisper")
+        rev = LocalVideo("clip.m4v", "Clip", 60, "1_abc", caption_by="rev")
+        self.assertFalse(
+            should_adopt(whisper, source="automatic", hash_changed=True, force=False, has_caption=True)
+        )
+        self.assertFalse(
+            should_adopt(rev, source="automatic", hash_changed=True, force=True, has_caption=True)
+        )
+        self.assertTrue(
+            should_adopt(whisper, source="automatic", hash_changed=True, force=False, has_caption=False)
+        )
+
 
 class DownloadTests(unittest.TestCase):
-    def test_apply_writes_mirrored_srt_and_skips_kaltura_in_scans(self) -> None:
+    def test_apply_bootstraps_id_hashes_raw_caption_and_adopts_edited(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             write_collection(
@@ -132,8 +150,7 @@ class DownloadTests(unittest.TestCase):
                 "entries:\n"
                 "  01-Origins/01-03-Origins-Digital.m4v:\n"
                 "    title: 01 03 Origins Digital (11:03)\n"
-                "    duration: 663\n"
-                "    kaltura_id: 1_bznlkgqc\n",
+                "    duration: 663\n",
             )
             video = folder / "01-Origins" / "01-03-Origins-Digital.m4v"
             video.parent.mkdir()
@@ -144,31 +161,165 @@ class DownloadTests(unittest.TestCase):
                 "1\n00:00:00,000 --> 00:00:01,000\nHello from Whisper\n",
                 encoding="utf-8",
             )
+            (captions / "01-03-Origins-Digital.vtt").write_text(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello from Whisper\n",
+                encoding="utf-8",
+            )
+            whisper = folder / "whisper"
+            whisper.mkdir()
+            (whisper / "dj4e-captions-replacements.txt").write_text(
+                "DJ free => DJ4E\n",
+                encoding="utf-8",
+            )
+            raw = EDIT_SRT.encode()
             client = FakeClient(
                 [RemoteEntry("1_bznlkgqc", "01-03-Origins-Digital", 663)],
-                {
-                    "1_bznlkgqc": [
-                        {
-                            "id": "1_cap",
-                            "status": 2,
-                            "languageCode": "en",
-                            "label": "English",
-                            "accuracy": 100,
-                            "fileExt": "srt",
-                        }
-                    ]
-                },
+                {"1_bznlkgqc": [english_asset("1_cap", "English")]},
+                {"1_cap": raw},
+            )
+            opened = open_folder(folder)
+            code, wrote = pull(opened, client, apply=True, force=False)
+            self.assertEqual(code, 0)
+            self.assertTrue(wrote)
+            save(opened)
+            dest = folder / "kaltura" / "01-Origins" / "01-03-Origins-Digital.srt"
+            self.assertEqual(dest.read_bytes(), raw)
+            self.assertIn("Hello from Whisper", (captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8"))
+            entry = opened.entries["01-Origins/01-03-Origins-Digital.m4v"]
+            self.assertEqual(entry["kaltura_id"], "1_bznlkgqc")
+            self.assertEqual(entry["kaltura_caption_by"], "edited")
+            self.assertEqual(entry["kaltura_caption_sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertNotEqual(entry.get("caption_by"), "rev")
+
+            opened = open_folder(folder)
+            code, wrote = pull(opened, client, apply=True, force=False, adopt=True)
+            self.assertEqual(code, 0)
+            save(opened)
+            adopted = (captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8")
+            self.assertIn("Hello from DJ4E", adopted)
+            self.assertTrue((captions / "01-03-Origins-Digital.vtt").read_text(encoding="utf-8").startswith("WEBVTT"))
+            self.assertEqual(opened.entries["01-Origins/01-03-Origins-Digital.m4v"]["caption_by"], "rev")
+            self.assertEqual(videos_in(folder), ["01-Origins/01-03-Origins-Digital.m4v"])
+            self.assertEqual(
+                caption_files_in(folder),
+                [
+                    "captions/01-Origins/01-03-Origins-Digital.srt",
+                    "captions/01-Origins/01-03-Origins-Digital.vtt",
+                ],
+            )
+
+            opened = open_folder(folder)
+            (captions / "01-03-Origins-Digital.srt").write_text("kept\n", encoding="utf-8")
+            code, wrote = pull(opened, client, apply=True, force=False, adopt=True)
+            self.assertEqual(code, 0)
+            self.assertEqual((captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8"), "kept\n")
+
+            client.files["1_cap"] = EDIT_SRT_V2.encode()
+            code, wrote = pull(opened, client, apply=True, force=False, adopt=True)
+            self.assertEqual(code, 0)
+            save(opened)
+            self.assertIn("Hello again from DJ4E", (captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8"))
+
+    def test_automatic_fills_missing_captions_and_later_edited_upgrades(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(
+                folder,
+                "kaltura_partner_id: 1038472\n"
+                "kaltura_playlist_id: 1_play\n"
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    duration: 60\n"
+                "    kaltura_id: 1_abc\n",
+            )
+            (folder / "clip.m4v").write_bytes(b"video")
+            client = FakeClient(
+                [RemoteEntry("1_abc", "Clip", 60)],
+                {"1_abc": [english_asset("1_auto", "English Automatic", 96)]},
+                {"1_auto": AUTO_SRT.encode()},
+            )
+            opened = open_folder(folder)
+            self.assertEqual(pull(opened, client, apply=True, force=False)[0], 0)
+            save(opened)
+            self.assertFalse((folder / "captions" / "clip.srt").exists())
+            self.assertEqual(opened.entries["clip.m4v"]["kaltura_caption_by"], "automatic")
+
+            opened = open_folder(folder)
+            self.assertEqual(pull(opened, client, apply=True, force=False, adopt=True)[0], 0)
+            save(opened)
+            self.assertIn("Hello automatic", (folder / "captions" / "clip.srt").read_text(encoding="utf-8"))
+            self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "kaltura")
+
+            client.caption_map["1_abc"] = [
+                english_asset("1_auto", "English Automatic", 96),
+                english_asset("1_edit", "English", 99),
+            ]
+            client.files["1_edit"] = EDIT_SRT.encode()
+            opened = open_folder(folder)
+            self.assertEqual(pull(opened, client, apply=True, force=False, adopt=True)[0], 0)
+            save(opened)
+            self.assertIn("Hello from DJ free", (folder / "captions" / "clip.srt").read_text(encoding="utf-8"))
+            self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "rev")
+            self.assertEqual(opened.entries["clip.m4v"]["kaltura_caption_by"], "edited")
+
+            client.caption_map["1_abc"] = [english_asset("1_auto", "English Automatic", 96)]
+            opened = open_folder(folder)
+            kept = (folder / "captions" / "clip.srt").read_text(encoding="utf-8")
+            self.assertEqual(pull(opened, client, apply=True, force=False, adopt=True)[0], 0)
+            self.assertEqual((folder / "captions" / "clip.srt").read_text(encoding="utf-8"), kept)
+            self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "rev")
+            self.assertEqual(opened.entries["clip.m4v"]["kaltura_caption_by"], "edited")
+
+    def test_missing_captions_wait_for_a_later_pull(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(
+                folder,
+                "kaltura_partner_id: 1038472\n"
+                "kaltura_playlist_id: 1_play\n"
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    duration: 60\n",
+            )
+            (folder / "clip.m4v").write_bytes(b"video")
+            client = FakeClient(
+                [RemoteEntry("1_abc", "Clip", 60)],
+                {"1_abc": []},
+                {},
+            )
+            opened = open_folder(folder)
+            code, wrote = pull(opened, client, apply=True, force=False)
+            self.assertEqual(code, 0)
+            self.assertTrue(wrote)
+            save(opened)
+            self.assertEqual(opened.entries["clip.m4v"]["kaltura_id"], "1_abc")
+            self.assertFalse((folder / "kaltura" / "clip.srt").exists())
+            self.assertFalse((folder / "captions" / "clip.vtt").exists())
+
+    def test_dry_run_does_not_write_id_or_captions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(
+                folder,
+                "kaltura_partner_id: 1038472\n"
+                "kaltura_playlist_id: 1_play\n"
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    duration: 60\n",
+            )
+            (folder / "clip.m4v").write_bytes(b"video")
+            client = FakeClient(
+                [RemoteEntry("1_abc", "Clip", 60)],
+                {"1_abc": [english_asset("1_cap", "English")]},
                 {"1_cap": MINI_SRT.encode()},
             )
             opened = open_folder(folder)
-            self.assertEqual(pull(opened, client, apply=True, force=False), 0)
-            dest = folder / "kaltura" / "01-Origins" / "01-03-Origins-Digital.srt"
-            self.assertEqual(dest.read_text(encoding="utf-8"), MINI_SRT)
-            self.assertEqual(videos_in(folder), ["01-Origins/01-03-Origins-Digital.m4v"])
-            self.assertEqual(caption_files_in(folder), ["captions/01-Origins/01-03-Origins-Digital.srt"])
-
-            dest.write_text("old\n", encoding="utf-8")
-            self.assertEqual(pull(opened, client, apply=True, force=False), 0)
-            self.assertEqual(dest.read_text(encoding="utf-8"), "old\n")
-            self.assertEqual(pull(opened, client, apply=True, force=True), 0)
-            self.assertEqual(dest.read_text(encoding="utf-8"), MINI_SRT)
+            code, wrote = pull(opened, client, apply=False, force=False, adopt=True)
+            self.assertEqual(code, 0)
+            self.assertFalse(wrote)
+            self.assertNotIn("kaltura_id", opened.entries["clip.m4v"])
+            self.assertFalse((folder / "kaltura").exists())
+            self.assertFalse((folder / "captions").exists())
