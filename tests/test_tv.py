@@ -5,11 +5,21 @@ from __future__ import annotations
 import subprocess
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from datetime import date
 
-from tvutil.captions import apply_rules, load_rules, note_caption, plan as caption_plan, replace_written
+from tvutil.captions import (
+    apply_rules,
+    load_rules,
+    note_caption,
+    plan as caption_plan,
+    print_replacement_count,
+    replace_written,
+    srt_cues_changed,
+)
 from tvutil.catalog import (
     add_missing,
     apply_meta,
@@ -468,6 +478,58 @@ class FolderTests(unittest.TestCase):
             self.assertIn("try except", stem.with_suffix(".vtt").read_text(encoding="utf-8"))
             self.assertIn("try except", stem.with_suffix(".txt").read_text(encoding="utf-8"))
             self.assertIn("00:00:01,000 --> 00:00:02,000", stem.with_suffix(".srt").read_text(encoding="utf-8"))
+            self.assertEqual(replace_written(stem, loaded), 0)
+
+    def test_replacement_count_is_zero_when_nothing_changes(self) -> None:
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nhello world\n"
+        self.assertEqual(srt_cues_changed(srt, srt), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = Path(tmp) / "clip"
+            rules = Path(tmp) / "sample-captions-replacements.txt"
+            rules.write_text("try accept => try except\n", encoding="utf-8")
+            loaded = load_rules([rules])
+            stem.with_suffix(".srt").write_text(srt, encoding="utf-8")
+            self.assertEqual(replace_written(stem, loaded), 0)
+            self.assertEqual(stem.with_suffix(".srt").read_text(encoding="utf-8"), srt)
+
+    def test_multiple_replacements_in_one_cue_count_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rules = Path(tmp) / "sample-captions-replacements.txt"
+            rules.write_text("try accept => try except\nmbox short => mbox-short\n", encoding="utf-8")
+            loaded = load_rules([rules])
+            before = "1\n00:00:01,000 --> 00:00:02,000\ntry accept the mbox short file\n"
+            after = apply_rules(before, loaded, ".srt")
+            self.assertIn("try except", after)
+            self.assertIn("mbox-short", after)
+            self.assertEqual(srt_cues_changed(before, after), 1)
+
+    def test_final_replacement_pass_counts_srt_cues(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = Path(tmp) / "clip"
+            rules = Path(tmp) / "sample-captions-replacements.txt"
+            rules.write_text("try accept => try except\n", encoding="utf-8")
+            loaded = load_rules([rules])
+            stem.with_suffix(".srt").write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\nuse a try accept block\n"
+                "\n"
+                "2\n00:00:02,000 --> 00:00:03,000\nleave this line alone\n",
+                encoding="utf-8",
+            )
+            stem.with_suffix(".vtt").write_text(
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nuse a try accept block\n",
+                encoding="utf-8",
+            )
+            stem.with_suffix(".txt").write_text("use a try accept block\n", encoding="utf-8")
+            self.assertEqual(replace_written(stem, loaded), 1)
+            buf = StringIO()
+            with patch("sys.stdout", buf):
+                print_replacement_count(0, "before cleanup")
+                print_replacement_count(1, "after cleanup")
+            self.assertEqual(
+                buf.getvalue(),
+                "replacements: 0 caption lines patched (before cleanup)\n"
+                "replacements: 1 caption line patched (after cleanup)\n",
+            )
 
 
 class DescribeTests(unittest.TestCase):

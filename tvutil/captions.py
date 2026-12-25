@@ -18,7 +18,7 @@ from datetime import date
 from pathlib import Path
 
 from tvutil.catalog import Folder, as_int, caption_rel, entry_map, format_elapsed, text_of, videos_in
-from tvutil.cleanup import cleanup_written
+from tvutil.cleanup import cleanup_written, parse_srt
 
 PROMPT_LIMIT = 224
 VOCAB_PREFIX = ". Technical vocabulary: "
@@ -274,18 +274,42 @@ def apply_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
     return body
 
 
-def replace_written(dest_stem: Path, rules: list[tuple[str, str]]) -> None:
-    """Apply replacement rules to caption files already on disk."""
-    if not rules:
-        return
-    for suffix in (".vtt", ".srt", ".txt"):
-        path = dest_stem.with_suffix(suffix)
-        if not path.is_file():
-            continue
-        original = path.read_text(encoding="utf-8")
-        updated = apply_rules(original, rules, suffix)
-        if updated != original:
-            path.write_text(updated, encoding="utf-8")
+def srt_cues_changed(before: str, after: str) -> int:
+    """Count SRT cues whose spoken text changed. One cue counts once."""
+    if before == after:
+        return 0
+    try:
+        old = parse_srt(before) if before.strip() else []
+        new = parse_srt(after) if after.strip() else []
+    except ValueError:
+        return 0
+    changed = sum(1 for left, right in zip(old, new) if left.flat != right.flat)
+    return changed + abs(len(old) - len(new))
+
+
+def print_replacement_count(count: int, when: str) -> None:
+    noun = "line" if count == 1 else "lines"
+    print(f"replacements: {count} caption {noun} patched ({when})")
+
+
+def replace_written(dest_stem: Path, rules: list[tuple[str, str]]) -> int:
+    """Apply replacement rules to caption files already on disk.
+
+    Returns the number of SRT cues whose text changed.
+    """
+    srt_path = dest_stem.with_suffix(".srt")
+    before = srt_path.read_text(encoding="utf-8") if srt_path.is_file() else ""
+    if rules:
+        for suffix in (".vtt", ".srt", ".txt"):
+            path = dest_stem.with_suffix(suffix)
+            if not path.is_file():
+                continue
+            original = path.read_text(encoding="utf-8")
+            updated = apply_rules(original, rules, suffix)
+            if updated != original:
+                path.write_text(updated, encoding="utf-8")
+    after = srt_path.read_text(encoding="utf-8") if srt_path.is_file() else ""
+    return srt_cues_changed(before, after)
 
 
 def transcribe_to(
@@ -333,17 +357,23 @@ def transcribe_to(
         produced = base.with_suffix(".vtt")
         if not produced.is_file():
             raise SystemExit("whisper-cli wrote no WebVTT")
+        original_srt = ""
         for suffix in (".vtt", ".srt", ".txt"):
             src = base.with_suffix(suffix)
             if not src.is_file():
                 continue
             text = src.read_text(encoding="utf-8")
+            if suffix == ".srt":
+                original_srt = text
             dest_stem.with_suffix(suffix).write_text(apply_rules(text, rules, suffix), encoding="utf-8")
         if not dest_vtt.is_file() or dest_vtt.stat().st_size == 0:
             raise SystemExit("caption file is empty")
+        replaced_srt = dest_stem.with_suffix(".srt")
+        after_srt = replaced_srt.read_text(encoding="utf-8") if replaced_srt.is_file() else ""
+        print_replacement_count(srt_cues_changed(original_srt, after_srt), "before cleanup")
     whisper_s = time.monotonic() - whisper_started
     ollama_s = cleanup_written(dest_stem)
-    replace_written(dest_stem, rules)
+    print_replacement_count(replace_written(dest_stem, rules), "after cleanup")
     return whisper_s, ollama_s
 
 
