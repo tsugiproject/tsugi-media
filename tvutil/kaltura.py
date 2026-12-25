@@ -9,8 +9,10 @@ Each pull can run again after a new upload. --apply writes a blank
 kaltura_id, stores the hash of the raw Kaltura caption, and records
 whether that caption was automatic or edited. captions/ stays put unless
 --adopt is also set. Edited captions are then adopted after the
-collection replacements. An adopted Rev caption stays until a later
-edited Kaltura file changes.
+collection replacements. caption_by records where captions/ came from:
+whisper, kaltura, or rev. kaltura_caption_by records whether the Kaltura
+track is automatic or edited. A Rev caption stays until it is replaced
+on purpose.
 """
 
 from __future__ import annotations
@@ -365,7 +367,8 @@ def rev_is_sticky(video: LocalVideo) -> bool:
     """True when captions/ already holds a Rev caption.
 
     Recording kaltura_caption_by: edited is not enough. --apply can store
-    that field before --adopt writes captions/.
+    that field before --adopt writes captions/. Edited Kaltura is still
+    Kaltura, not Rev.
     """
     return video.caption_by == "rev"
 
@@ -380,20 +383,20 @@ def should_adopt(
 ) -> bool:
     """Whether captions/ should take this Kaltura track.
 
-    Automatic captions fill a missing local caption. They do not replace
-    Whisper, and they never replace a sticky Rev caption. Edited captions
-    are adopted when they first appear, when the raw Kaltura hash changes,
-    or when --force asks to run replacements again.
+    A Rev caption is left alone. Automatic captions fill a missing local
+    caption. They do not replace Whisper. Edited captions are adopted when
+    they first appear, when the raw Kaltura hash changes, or when --force
+    asks to run replacements again.
     """
+    if rev_is_sticky(video):
+        return False
     if source == "automatic":
-        if rev_is_sticky(video):
-            return False
         if has_caption and video.caption_by != "kaltura":
             return False
         if has_caption and not hash_changed and not force:
             return False
         return True
-    if rev_is_sticky(video) and has_caption and not hash_changed and not force:
+    if has_caption and video.caption_by == "kaltura" and not hash_changed and not force:
         return False
     return True
 
@@ -497,7 +500,7 @@ def pull(
             ):
                 _adopt_caption(folder, video.rel, raw, suffix, source, rules)
                 adopted += 1
-                if note_caption(folder, video.rel, by="rev" if source == "edited" else "kaltura"):
+                if note_caption(folder, video.rel, by="kaltura"):
                     wrote_yaml = True
             else:
                 print("keep   captions/")
@@ -531,7 +534,9 @@ def pull(
 def _adopt_plan(video: LocalVideo, *, source: str, has_caption: bool, adopt: bool) -> str:
     if not adopt:
         return "keep captions/"
-    if source == "edited" and not rev_is_sticky(video):
+    if rev_is_sticky(video):
+        return "keep captions/"
+    if source == "edited" and video.caption_by != "kaltura":
         return "would adopt into captions/ after replacements"
     if source == "edited":
         return "would adopt if the raw Kaltura hash changed"

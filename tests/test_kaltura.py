@@ -133,8 +133,14 @@ class CaptionChoiceTests(unittest.TestCase):
         self.assertFalse(
             should_adopt(rev, source="automatic", hash_changed=True, force=True, has_caption=True)
         )
+        self.assertFalse(
+            should_adopt(rev, source="edited", hash_changed=True, force=True, has_caption=True)
+        )
         self.assertTrue(
             should_adopt(whisper, source="automatic", hash_changed=True, force=False, has_caption=False)
+        )
+        self.assertTrue(
+            should_adopt(whisper, source="edited", hash_changed=True, force=False, has_caption=True)
         )
 
 
@@ -198,7 +204,8 @@ class DownloadTests(unittest.TestCase):
             adopted = (captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8")
             self.assertIn("Hello from DJ4E", adopted)
             self.assertTrue((captions / "01-03-Origins-Digital.vtt").read_text(encoding="utf-8").startswith("WEBVTT"))
-            self.assertEqual(opened.entries["01-Origins/01-03-Origins-Digital.m4v"]["caption_by"], "rev")
+            self.assertEqual(opened.entries["01-Origins/01-03-Origins-Digital.m4v"]["caption_by"], "kaltura")
+            self.assertEqual(opened.entries["01-Origins/01-03-Origins-Digital.m4v"]["kaltura_caption_by"], "edited")
             self.assertEqual(videos_in(folder), ["01-Origins/01-03-Origins-Digital.m4v"])
             self.assertEqual(
                 caption_files_in(folder),
@@ -260,7 +267,7 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(pull(opened, client, apply=True, force=False, adopt=True)[0], 0)
             save(opened)
             self.assertIn("Hello from DJ free", (folder / "captions" / "clip.srt").read_text(encoding="utf-8"))
-            self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "rev")
+            self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "kaltura")
             self.assertEqual(opened.entries["clip.m4v"]["kaltura_caption_by"], "edited")
 
             client.caption_map["1_abc"] = [english_asset("1_auto", "English Automatic", 96)]
@@ -268,6 +275,43 @@ class DownloadTests(unittest.TestCase):
             kept = (folder / "captions" / "clip.srt").read_text(encoding="utf-8")
             self.assertEqual(pull(opened, client, apply=True, force=False, adopt=True)[0], 0)
             self.assertEqual((folder / "captions" / "clip.srt").read_text(encoding="utf-8"), kept)
+            self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "kaltura")
+            self.assertEqual(opened.entries["clip.m4v"]["kaltura_caption_by"], "edited")
+
+    def test_adopt_leaves_a_rev_caption_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(
+                folder,
+                "kaltura_partner_id: 1038472\n"
+                "kaltura_playlist_id: 1_play\n"
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    duration: 60\n"
+                "    kaltura_id: 1_abc\n"
+                "    caption_by: rev\n",
+            )
+            (folder / "clip.m4v").write_bytes(b"video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.srt").write_text(
+                "1\n00:00:00,000 --> 00:00:01,000\nHello from Rev\n",
+                encoding="utf-8",
+            )
+            (captions / "clip.vtt").write_text(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello from Rev\n",
+                encoding="utf-8",
+            )
+            client = FakeClient(
+                [RemoteEntry("1_abc", "Clip", 60)],
+                {"1_abc": [english_asset("1_edit", "English")]},
+                {"1_edit": EDIT_SRT.encode()},
+            )
+            opened = open_folder(folder)
+            self.assertEqual(pull(opened, client, apply=True, force=True, adopt=True)[0], 0)
+            save(opened)
+            self.assertIn("Hello from Rev", (captions / "clip.srt").read_text(encoding="utf-8"))
             self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "rev")
             self.assertEqual(opened.entries["clip.m4v"]["kaltura_caption_by"], "edited")
 
