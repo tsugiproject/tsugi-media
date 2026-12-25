@@ -73,7 +73,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `tv kaltura --apply` | Write a blank `kaltura_id`, download the raw Kaltura caption, and store `kaltura_caption_sha256` and `kaltura_caption_by`. `captions/` stays put. A stored `kaltura_id` is used when it is set. Otherwise the Kaltura title or file name is matched with the local title or file name, and the durations have to be within two seconds. |
 | `tv kaltura --apply --adopt` | Do that pull, then adopt into `captions/` after replacements when the hash or source says to. |
 | `tv kaltura-upload` | List videos that still have no `kaltura_id`. Dry run. |
-| `tv kaltura-upload --apply` | APFS-clone those videos into `kaltura-upload/`. Each file name is the collection plus the path flattened like a logical key, so they can be uploaded in one batch. The folder can be deleted after upload. |
+| `tv kaltura-upload --apply` | APFS-clone those videos into `../{collection-folder}-kaltura-upload/`, next to the collection. Each file name is the collection plus the path flattened like a logical key, so they can be uploaded in one batch. The folder can be deleted after upload. |
 | `tv captions` | List videos that still need `captions/<same-path>.vtt`, videos whose file size no longer matches `caption_media_size`, and transcripts that can draft an AI title and description. |
 | `tv captions --apply` | Transcribe those with whisper-cli. Record `caption_media_size`, `caption_at`, and `caption_by: whisper`. Then draft AI title, description, and tags from the transcript. |
 | `tv captions --apply --only 2026-11-16-Week12.m4v` | One file. |

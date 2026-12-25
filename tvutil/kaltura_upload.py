@@ -1,8 +1,9 @@
 """Stage videos that still have no kaltura_id for one Kaltura upload.
 
-The folder is disposable. Names are the collection plus the path
-flattened with the same rules as logical_key, so a nested path can sit
-in one upload batch. Files are APFS clones, not copies.
+The clones live next to the collection, in ../{collection}-kaltura-upload,
+so a Tsugi Video upload of the collection folder does not pick them up.
+Names are the collection plus the path flattened with the same rules as
+logical_key. Files are APFS clones, not copies. The folder is disposable.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from pathlib import Path
 from tvutil.catalog import Folder, entry_map, logical_key_from_path, text_of, videos_in
 from tvutil.yamlio import YamlError
 
-UPLOAD_DIR = "kaltura-upload"
+UPLOAD_SUFFIX = "-kaltura-upload"
 
 
 class UploadError(RuntimeError):
@@ -38,6 +39,11 @@ def upload_name(rel: str, collection: str) -> str:
     return f"{collection}_{logical_key_from_path(rel)}{suffix}"
 
 
+def upload_dir(folder: Folder) -> Path:
+    """Sibling folder next to the collection: ../{collection-folder}-kaltura-upload."""
+    return folder.path.parent / f"{folder.path.name}{UPLOAD_SUFFIX}"
+
+
 def pending_uploads(folder: Folder) -> list[tuple[str, str]]:
     """Return (collection path, upload file name) for videos with no kaltura_id."""
     pending: list[tuple[str, str]] = []
@@ -57,38 +63,39 @@ def pending_uploads(folder: Folder) -> list[tuple[str, str]]:
 
 def stage_uploads(folder: Folder, *, apply: bool) -> int:
     pending = pending_uploads(folder)
-    dest_dir = folder.path / UPLOAD_DIR
+    dest_dir = upload_dir(folder)
     print(folder.path)
+    print(dest_dir)
     if not pending:
         print("No videos without a kaltura_id.")
         if apply and dest_dir.is_dir():
             _clear_upload_dir(dest_dir)
-            print(f"Cleared {UPLOAD_DIR}/")
+            print(f"Cleared {dest_dir}")
         return 0
 
     for rel, name in pending:
         print(f"{'clone' if apply else 'would clone'}  {rel}")
-        print(f"       {UPLOAD_DIR}/{name}")
+        print(f"       {dest_dir / name}")
 
     if not apply:
         print(f"{len(pending)} video{'s' if len(pending) != 1 else ''} ready for Kaltura upload.")
-        print("Dry run. Pass --apply to clone them into kaltura-upload/.")
+        print(f"Dry run. Pass --apply to clone them into {dest_dir}.")
         return 0
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     wanted = {name for _rel, name in pending}
     for rel, name in pending:
         dest = dest_dir / name
-        if dest.exists():
+        if dest.exists() or dest.is_symlink():
             dest.unlink()
         clone_file(folder.path / rel, dest)
-        print(f"wrote  {UPLOAD_DIR}/{name}")
+        print(f"wrote  {dest}")
     for leftover in sorted(dest_dir.iterdir()):
         if leftover.name not in wanted:
             if leftover.is_file() or leftover.is_symlink():
                 leftover.unlink()
-            print(f"removed  {UPLOAD_DIR}/{leftover.name}")
-    print(f"{len(pending)} cloned into {UPLOAD_DIR}/. The folder can be deleted after upload.")
+            print(f"removed  {leftover}")
+    print(f"{len(pending)} cloned into {dest_dir}. The folder can be deleted after upload.")
     return 0
 
 

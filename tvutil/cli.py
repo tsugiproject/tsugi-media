@@ -73,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     upload = sub.add_parser(
         "kaltura-upload",
-        help="Clone videos with no kaltura_id into kaltura-upload/ for one Kaltura upload",
+        help="Clone videos with no kaltura_id into ../{collection}-kaltura-upload/ for one Kaltura upload",
     )
     _folder_arg(upload)
     upload.add_argument("--apply", action="store_true", help="Write the APFS clones. The default lists the files.")

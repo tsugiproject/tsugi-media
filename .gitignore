@@ -3,7 +3,6 @@ __pycache__/
 *.egg-info/
 .DS_Store
 qa-results/
-kaltura-upload/
 .venv/
 *.app/
 *.dist/
