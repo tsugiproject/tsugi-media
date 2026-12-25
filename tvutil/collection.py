@@ -568,7 +568,7 @@ def discovered_files(collection: Collection) -> list[str]:
     return [rel for rel in videos_in(collection.folder.path) if rel not in collection.folder.entries]
 
 
-RESERVED_FOLDERS = {"captions", "whisper", "kaltura", "archive"}
+RESERVED_FOLDERS = {"captions", "whisper", "kaltura", "kaltura-upload", "archive"}
 
 
 def folders_in(collection: Collection) -> list[str]:
@@ -577,7 +577,7 @@ def folders_in(collection: Collection) -> list[str]:
     root = collection.path
     for dirpath, dirnames, _filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root)
-        skip = {"captions", "whisper", "kaltura"}
+        skip = {"captions", "whisper", "kaltura", "kaltura-upload"}
         if rel_dir == Path("."):
             skip.add("archive")
         dirnames[:] = sorted(name for name in dirnames if not name.startswith(".") and name not in skip)

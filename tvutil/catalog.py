@@ -107,7 +107,7 @@ def videos_in(folder: Path) -> list[str]:
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(folder):
         rel_dir = Path(dirpath).relative_to(folder)
-        skip = {"captions", "whisper", "kaltura"}
+        skip = {"captions", "whisper", "kaltura", "kaltura-upload"}
         if rel_dir == Path("."):
             skip.add("archive")
         dirnames[:] = sorted(name for name in dirnames if not name.startswith(".") and name not in skip)
@@ -127,7 +127,7 @@ def caption_files_in(folder: Path) -> list[str]:
         rel_dir = Path(dirpath).relative_to(folder)
         dirnames[:] = sorted(name for name in dirnames if not name.startswith("."))
         if rel_dir == Path("."):
-            dirnames[:] = [name for name in dirnames if name not in {"archive", "kaltura"}]
+            dirnames[:] = [name for name in dirnames if name not in {"archive", "kaltura", "kaltura-upload"}]
         for name in filenames:
             if name.startswith("."):
                 continue

@@ -17,6 +17,7 @@ SX64-2026-Fall-Media/
   captions/2026-11-16-Week12.txt
   captions/12-HTTP/12-HTTP-A.vtt
   kaltura/12-HTTP/12-HTTP-A.srt
+  kaltura-upload/SX64_12_HTTP_12_HTTP_A.m4v
   whisper/dj4e-whisper-vocabulary.txt
   whisper/dj4e-captions-replacements.txt
 ```
@@ -27,9 +28,11 @@ Videos can sit in the collection or in subfolders. The extensions `tv` reads are
 
 `kaltura/` is the same layout for captions downloaded from Kaltura. `tv kaltura --apply` writes the raw files there. Tsugi Video does not read `kaltura/`. `tv kaltura --apply --adopt` copies an edited track into `captions/` after replacements.
 
+`kaltura-upload/` is a disposable staging folder. `tv kaltura-upload --apply` APFS-clones every video that still has no `kaltura_id`. Each name starts with `collection` from `media.yaml`, then the nested path flattened with the same rules as `logical_key`, so `12-HTTP/12-HTTP-A.m4v` in collection `SX64` becomes `kaltura-upload/SX64_12_HTTP_12_HTTP_A.m4v`. The clones do not take a second copy of the video bytes. Delete the folder after the Kaltura upload.
+
 `whisper/` holds the prompt extras for this collection. Vocabulary is one term per line. Caption replacements are `incorrect => correct`. A tab in a replacement file is an error. `course_hint` in `media.yaml` is the first line of the Whisper prompt. `caption_cleanup` in `media.yaml` names the Ollama caption-cleanup prompt for this collection.
 
-`captions/`, `kaltura/`, and `whisper/` are never scanned for videos. A folder named `archive` at the top of the collection is also ignored, but retired videos now live outside the collection.
+`captions/`, `kaltura/`, `kaltura-upload/`, and `whisper/` are never scanned for videos. A folder named `archive` at the top of the collection is also ignored, but retired videos now live outside the collection.
 
 The archive folder is named by `MEDIA_ARCHIVE` in `media.env`. Several collections can share one parent folder, with a subdirectory for each collection. For `py4e-media` that folder is `media-archive/py4e-archive`, next to the collection folders:
 

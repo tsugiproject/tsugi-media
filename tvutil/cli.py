@@ -71,6 +71,13 @@ def build_parser() -> argparse.ArgumentParser:
     kaltura.add_argument("--force", action="store_true", help="Download again even when the raw Kaltura hash is unchanged. With --adopt, also re-adopt.")
     kaltura.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
+    upload = sub.add_parser(
+        "kaltura-upload",
+        help="Clone videos with no kaltura_id into kaltura-upload/ for one Kaltura upload",
+    )
+    _folder_arg(upload)
+    upload.add_argument("--apply", action="store_true", help="Write the APFS clones. The default lists the files.")
+
     captions = sub.add_parser(
         "captions",
         help="Transcribe into captions/, then draft AI title, description, and tags",
@@ -200,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
         return _write(folder, apply_meta(folder, only=args.only, everything=args.all), apply=args.apply)
     if args.cmd == "kaltura":
         return _kaltura(folder, apply=args.apply, force=args.force, adopt=args.adopt, only=args.only)
+    if args.cmd == "kaltura-upload":
+        return _kaltura_upload(folder, apply=args.apply)
     if args.cmd == "captions":
         return _captions(
             folder,
@@ -351,6 +360,19 @@ def _draft_ready(folder, *, only: list[str], force: bool, model: str | None) -> 
         model=model,
         timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
     )
+
+
+def _kaltura_upload(folder, *, apply: bool) -> int:
+    from tvutil.kaltura_upload import UploadError, stage_uploads
+
+    if not folder.exists:
+        print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
+        return 1
+    try:
+        return stage_uploads(folder, apply=apply)
+    except (UploadError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
 
 def _kaltura(folder, *, apply: bool, force: bool, adopt: bool, only: list[str]) -> int:
