@@ -1,4 +1,4 @@
-"""Kaltura caption matching, caption choice, and the kaltura/ download layout."""
+"""Kaltura caption matching, caption choice, and the caption-sources/kaltura download layout."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from tvutil.kaltura import (
     match_videos,
     pick_caption,
     pull,
-    should_adopt,
 )
+from tvutil.sources import adopt_captions
 
 
 MINI_SRT = "1\n00:00:00,000 --> 00:00:01,000\nHello from Kaltura\n"
@@ -121,26 +121,7 @@ class CaptionChoiceTests(unittest.TestCase):
     def test_kaltura_path_mirrors_captions_layout(self) -> None:
         self.assertEqual(
             kaltura_rel("01-Origins/01-03-Origins-Digital.m4v"),
-            "kaltura/01-Origins/01-03-Origins-Digital.srt",
-        )
-
-    def test_automatic_does_not_replace_whisper_or_rev(self) -> None:
-        whisper = LocalVideo("clip.m4v", "Clip", 60, "1_abc", caption_by="whisper")
-        rev = LocalVideo("clip.m4v", "Clip", 60, "1_abc", caption_by="rev")
-        self.assertFalse(
-            should_adopt(whisper, source="automatic", hash_changed=True, force=False, has_caption=True)
-        )
-        self.assertFalse(
-            should_adopt(rev, source="automatic", hash_changed=True, force=True, has_caption=True)
-        )
-        self.assertFalse(
-            should_adopt(rev, source="edited", hash_changed=True, force=True, has_caption=True)
-        )
-        self.assertTrue(
-            should_adopt(whisper, source="automatic", hash_changed=True, force=False, has_caption=False)
-        )
-        self.assertTrue(
-            should_adopt(whisper, source="edited", hash_changed=True, force=False, has_caption=True)
+            "caption-sources/kaltura/01-Origins/01-03-Origins-Digital.srt",
         )
 
 
@@ -188,7 +169,7 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(wrote)
             save(opened)
-            dest = folder / "kaltura" / "01-Origins" / "01-03-Origins-Digital.srt"
+            dest = folder / "caption-sources" / "kaltura" / "01-Origins" / "01-03-Origins-Digital.srt"
             self.assertEqual(dest.read_bytes(), raw)
             self.assertIn("Hello from Whisper", (captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8"))
             entry = opened.entries["01-Origins/01-03-Origins-Digital.m4v"]
@@ -198,7 +179,13 @@ class DownloadTests(unittest.TestCase):
             self.assertNotEqual(entry.get("caption_by"), "rev")
 
             opened = open_folder(folder)
-            code, wrote = pull(opened, client, apply=True, force=False, adopt=True)
+            code, wrote = adopt_captions(
+                opened,
+                apply=True,
+                only=[],
+                force=True,
+                source="kaltura",
+            )
             self.assertEqual(code, 0)
             save(opened)
             adopted = (captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8")
@@ -217,12 +204,14 @@ class DownloadTests(unittest.TestCase):
 
             opened = open_folder(folder)
             (captions / "01-03-Origins-Digital.srt").write_text("kept\n", encoding="utf-8")
-            code, wrote = pull(opened, client, apply=True, force=False, adopt=True)
+            code, wrote = adopt_captions(opened, apply=True, only=[], force=False, source="kaltura")
             self.assertEqual(code, 0)
             self.assertEqual((captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8"), "kept\n")
 
             client.files["1_cap"] = EDIT_SRT_V2.encode()
-            code, wrote = pull(opened, client, apply=True, force=False, adopt=True)
+            opened = open_folder(folder)
+            self.assertEqual(pull(opened, client, apply=True, force=False)[0], 0)
+            code, wrote = adopt_captions(opened, apply=True, only=[], force=True, source="kaltura")
             self.assertEqual(code, 0)
             save(opened)
             self.assertIn("Hello again from DJ4E", (captions / "01-03-Origins-Digital.srt").read_text(encoding="utf-8"))
@@ -253,7 +242,7 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(opened.entries["clip.m4v"]["kaltura_caption_by"], "automatic")
 
             opened = open_folder(folder)
-            self.assertEqual(pull(opened, client, apply=True, force=False, adopt=True)[0], 0)
+            self.assertEqual(adopt_captions(opened, apply=True, only=[], force=False, source="kaltura")[0], 0)
             save(opened)
             self.assertIn("Hello automatic", (folder / "captions" / "clip.srt").read_text(encoding="utf-8"))
             self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "kaltura")
@@ -264,7 +253,8 @@ class DownloadTests(unittest.TestCase):
             ]
             client.files["1_edit"] = EDIT_SRT.encode()
             opened = open_folder(folder)
-            self.assertEqual(pull(opened, client, apply=True, force=False, adopt=True)[0], 0)
+            self.assertEqual(pull(opened, client, apply=True, force=False)[0], 0)
+            self.assertEqual(adopt_captions(opened, apply=True, only=[], force=True, source="kaltura")[0], 0)
             save(opened)
             self.assertIn("Hello from DJ free", (folder / "captions" / "clip.srt").read_text(encoding="utf-8"))
             self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "kaltura")
@@ -273,7 +263,8 @@ class DownloadTests(unittest.TestCase):
             client.caption_map["1_abc"] = [english_asset("1_auto", "English Automatic", 96)]
             opened = open_folder(folder)
             kept = (folder / "captions" / "clip.srt").read_text(encoding="utf-8")
-            self.assertEqual(pull(opened, client, apply=True, force=False, adopt=True)[0], 0)
+            self.assertEqual(pull(opened, client, apply=True, force=False)[0], 0)
+            self.assertEqual(adopt_captions(opened, apply=True, only=[], force=False, source="kaltura")[0], 0)
             self.assertEqual((folder / "captions" / "clip.srt").read_text(encoding="utf-8"), kept)
             self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "kaltura")
             self.assertEqual(opened.entries["clip.m4v"]["kaltura_caption_by"], "edited")
@@ -309,7 +300,8 @@ class DownloadTests(unittest.TestCase):
                 {"1_edit": EDIT_SRT.encode()},
             )
             opened = open_folder(folder)
-            self.assertEqual(pull(opened, client, apply=True, force=True, adopt=True)[0], 0)
+            self.assertEqual(pull(opened, client, apply=True, force=True)[0], 0)
+            self.assertEqual(adopt_captions(opened, apply=True, only=[], force=False, source=None)[0], 0)
             save(opened)
             self.assertIn("Hello from Rev", (captions / "clip.srt").read_text(encoding="utf-8"))
             self.assertEqual(opened.entries["clip.m4v"]["caption_by"], "rev")
@@ -339,7 +331,7 @@ class DownloadTests(unittest.TestCase):
             self.assertTrue(wrote)
             save(opened)
             self.assertEqual(opened.entries["clip.m4v"]["kaltura_id"], "1_abc")
-            self.assertFalse((folder / "kaltura" / "clip.srt").exists())
+            self.assertFalse((folder / "caption-sources" / "kaltura" / "clip.srt").exists())
             self.assertFalse((folder / "captions" / "clip.vtt").exists())
 
     def test_dry_run_does_not_write_id_or_captions(self) -> None:
@@ -361,9 +353,9 @@ class DownloadTests(unittest.TestCase):
                 {"1_cap": MINI_SRT.encode()},
             )
             opened = open_folder(folder)
-            code, wrote = pull(opened, client, apply=False, force=False, adopt=True)
+            code, wrote = pull(opened, client, apply=False, force=False)
             self.assertEqual(code, 0)
             self.assertFalse(wrote)
             self.assertNotIn("kaltura_id", opened.entries["clip.m4v"])
-            self.assertFalse((folder / "kaltura").exists())
+            self.assertFalse((folder / "caption-sources").exists())
             self.assertFalse((folder / "captions").exists())

@@ -1,4 +1,4 @@
-"""Download Kaltura captions into a folder that mirrors captions/.
+"""Download Kaltura captions into caption-sources/kaltura/.
 
 The collection's media.yaml already names the partner, service URL, and
 playlist. Matching uses a stored kaltura_id when it is set. Otherwise the
@@ -7,12 +7,9 @@ and the durations have to be close.
 
 Each pull can run again after a new upload. --apply writes a blank
 kaltura_id, stores the hash of the raw Kaltura caption, and records
-whether that caption was automatic or edited. captions/ stays put unless
---adopt is also set. Edited captions are then adopted after the
-collection replacements. caption_by records where captions/ came from:
-whisper, kaltura, or rev. kaltura_caption_by records whether the Kaltura
-track is automatic or edited. A Rev caption stays until it is replaced
-on purpose.
+whether that caption was automatic or edited. captions/ stays put.
+tv captions adopt publishes a downloaded track. kaltura_caption_by records
+whether the Kaltura track is automatic or edited.
 """
 
 from __future__ import annotations
@@ -26,17 +23,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from tvutil.captions import (
-    apply_rules,
-    find_replacement_sidecars,
-    load_rules,
-    note_caption,
-    print_replacement_count,
-    srt_cues_changed,
-)
 from tvutil.catalog import Folder, as_int, caption_rel, entry_map, text_of, videos_in
-from tvutil.cleanup import parse_srt, parse_vtt
-from tvutil.segment import segment_written
+from tvutil.sources import SOURCE_ROOT
 from tvutil.yamlio import YamlError
 
 DEFAULT_SERVICE = "https://www.kaltura.com"
@@ -322,7 +310,7 @@ def caption_suffix(asset: dict) -> str:
 
 def kaltura_rel(video_rel: str, suffix: str = ".srt") -> str:
     stem = re.sub(r"\.[^/]+$", "", video_rel)
-    return f"kaltura/{stem}{suffix}"
+    return f"{SOURCE_ROOT}/kaltura/{stem}{suffix}"
 
 
 def caption_bytes_ok(raw: bytes, suffix: str) -> str | None:
@@ -367,38 +355,10 @@ def rev_is_sticky(video: LocalVideo) -> bool:
     """True when captions/ already holds a Rev caption.
 
     Recording kaltura_caption_by: edited is not enough. --apply can store
-    that field before --adopt writes captions/. Edited Kaltura is still
+    that field before adopt writes captions/. Edited Kaltura is still
     Kaltura, not Rev.
     """
     return video.caption_by == "rev"
-
-
-def should_adopt(
-    video: LocalVideo,
-    *,
-    source: str,
-    hash_changed: bool,
-    force: bool,
-    has_caption: bool,
-) -> bool:
-    """Whether captions/ should take this Kaltura track.
-
-    A Rev caption is left alone. Automatic captions fill a missing local
-    caption. They do not replace Whisper. Edited captions are adopted when
-    they first appear, when the raw Kaltura hash changes, or when --force
-    asks to run replacements again.
-    """
-    if rev_is_sticky(video):
-        return False
-    if source == "automatic":
-        if has_caption and video.caption_by != "kaltura":
-            return False
-        if has_caption and not hash_changed and not force:
-            return False
-        return True
-    if has_caption and video.caption_by == "kaltura" and not hash_changed and not force:
-        return False
-    return True
 
 
 def pull(
@@ -407,7 +367,6 @@ def pull(
     *,
     apply: bool,
     force: bool,
-    adopt: bool = False,
     only: list[str] | None = None,
 ) -> tuple[int, bool]:
     _partner, _service, playlist_id = collection_kaltura(folder)
@@ -416,10 +375,8 @@ def pull(
     videos = local_videos(folder, only=only)
     matches = match_videos(videos, remote)
     extras = [] if only else unmatched_remote(remote, matches)
-    rules = load_rules(find_replacement_sidecars(folder)) if apply and adopt else []
     failures = 0
     downloaded = 0
-    adopted = 0
     unchanged = 0
     waiting = 0
     wrote_yaml = False
@@ -463,10 +420,9 @@ def pull(
             continue
         suffix = caption_suffix(asset)
         dest = folder.path / kaltura_rel(video.rel, suffix)
-        has_caption = has_local_caption(folder.path, video.rel)
         if not apply:
             print(f"get    {kaltura_rel(video.rel, suffix)}")
-            print(f"       {_adopt_plan(video, source=source, has_caption=has_caption, adopt=adopt)}")
+            print("       keep captions/")
             continue
         try:
             raw = client.serve(str(asset["id"]))
@@ -475,7 +431,6 @@ def pull(
                 raise KalturaError(problem)
             digest = caption_sha256(raw)
             hash_changed = digest != video.kaltura_caption_sha256
-            source_changed = source != video.kaltura_caption_by
             existing = dest if dest.is_file() else _existing_caption(dest.with_suffix(""))
             if existing is not None and existing != dest and existing.is_file() and (hash_changed or force):
                 existing.unlink()
@@ -489,21 +444,7 @@ def pull(
                 print(f"have   {dest.relative_to(folder.path).as_posix()}  hash unchanged")
             if _store_caption_meta(folder, video.rel, digest, source):
                 wrote_yaml = True
-            if not adopt:
-                print("keep   captions/")
-            elif should_adopt(
-                video,
-                source=source,
-                hash_changed=hash_changed or source_changed,
-                force=force,
-                has_caption=has_caption,
-            ):
-                _adopt_caption(folder, video.rel, raw, suffix, source, rules)
-                adopted += 1
-                if note_caption(folder, video.rel, by="kaltura"):
-                    wrote_yaml = True
-            else:
-                print("keep   captions/")
+            print("keep   captions/")
             _print_compare(folder.path, video.rel, dest)
         except (KalturaError, ValueError, OSError) as exc:
             print(f"fail   {video.rel}")
@@ -521,28 +462,11 @@ def pull(
     if waiting:
         print(f"{waiting} waiting for captions")
     if apply:
-        print(f"{downloaded} downloaded, {unchanged} unchanged, {adopted} adopted")
-        if not adopt:
-            print("captions/ unchanged. Pass --adopt to write adopted tracks.")
-    elif adopt:
-        print("Dry run. Pass --apply --adopt to download captions and adopt into captions/.")
+        print(f"{downloaded} downloaded, {unchanged} unchanged")
+        print("captions/ unchanged. Run tv captions adopt to publish a source.")
     else:
-        print("Dry run. Pass --apply to write kaltura_id and download captions. Pass --adopt to also write captions/.")
+        print("Dry run. Pass --apply to write kaltura_id and download captions.")
     return (1 if failures else 0), wrote_yaml
-
-
-def _adopt_plan(video: LocalVideo, *, source: str, has_caption: bool, adopt: bool) -> str:
-    if not adopt:
-        return "keep captions/"
-    if rev_is_sticky(video):
-        return "keep captions/"
-    if source == "edited" and video.caption_by != "kaltura":
-        return "would adopt into captions/ after replacements"
-    if source == "edited":
-        return "would adopt if the raw Kaltura hash changed"
-    if not has_caption:
-        return "would adopt automatic captions; none are local yet"
-    return "keep captions/"
 
 
 def _bootstrap_id(folder: Folder, video: LocalVideo, remote_id: str) -> bool:
@@ -575,53 +499,6 @@ def _store_caption_meta(folder: Folder, rel: str, digest: str, source: str) -> b
         folder.entries[rel] = entry
         print(f"       kaltura_caption_by {source}  kaltura_caption_sha256 {digest}")
     return changed
-
-
-def _adopt_caption(
-    folder: Folder,
-    rel: str,
-    raw: bytes,
-    suffix: str,
-    source: str,
-    rules: list[tuple[str, str]],
-) -> None:
-    text = raw.decode("utf-8-sig")
-    stem = re.sub(r"\.[^/]+$", "", rel)
-    dest_stem = folder.path / "captions" / stem
-    dest_stem.parent.mkdir(parents=True, exist_ok=True)
-    if suffix == ".vtt":
-        srt = _srt_from_vtt(text)
-    else:
-        srt = text if text.endswith("\n") else text + "\n"
-    replaced = apply_rules(srt, rules, ".srt")
-    dest_stem.with_suffix(".srt").write_text(replaced, encoding="utf-8")
-    cues = parse_srt(replaced)
-    texts = [cue.flat for cue in cues]
-    dest_stem.with_suffix(".vtt").write_text(_vtt_from_cues(cues, texts), encoding="utf-8")
-    dest_stem.with_suffix(".txt").write_text("\n".join(texts) + "\n", encoding="utf-8")
-    print_replacement_count(srt_cues_changed(srt, replaced), "from Kaltura")
-    segment_written(dest_stem)
-    print(f"adopt  {caption_rel(rel)}  {source}")
-
-
-def _vtt_from_cues(cues: list, texts: list[str]) -> str:
-    blocks = ["WEBVTT"]
-    for cue, spoken in zip(cues, texts):
-        timing = cue.timing.replace(",", ".")
-        blocks.append(f"{timing}\n{spoken}")
-    return "\n\n".join(blocks) + "\n"
-
-
-def _srt_from_vtt(text: str) -> str:
-    cues = parse_vtt(text)
-    blocks = []
-    for index, cue in enumerate(cues, start=1):
-        timing = cue.timing.replace(".", ",")
-        if re.match(r"^\d{2}:\d{2}\.\d{3}", timing.strip()):
-            timing = "00:" + timing.strip()
-        spoken = "\n".join(line for line in cue.text_lines if line.strip()) or cue.flat
-        blocks.append(f"{index}\n{timing}\n{spoken}")
-    return "\n\n".join(blocks) + "\n"
 
 
 def _unique_name_match(video: LocalVideo, candidates: list[RemoteEntry]) -> RemoteEntry | None:

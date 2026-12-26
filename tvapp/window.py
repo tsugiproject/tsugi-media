@@ -922,7 +922,10 @@ class MainWindow(QMainWindow):
             and not caption_hash_stale(self.collection.folder, rel, entry)
         )
         force = captions_ready and drafts_ready
-        batch = "To generate captions for every video that needs them, run tv captions --apply in a terminal."
+        batch = (
+            "To generate captions for every video that needs them, run "
+            "tv captions whisper --apply, then tv captions adopt --apply in a terminal."
+        )
         if force and not self._ask(
             "Generate captions",
             f"{rel} already has captions and AI drafts. Transcribe it again with Whisper "

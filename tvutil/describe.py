@@ -1,7 +1,7 @@
 """Draft a title, description, and tags from a caption transcript.
 
-Reads captions/<same-path>.txt, which `tv captions` writes next to the WebVTT.
-`tv captions --apply` runs this draft after Whisper finishes.
+Reads captions/<same-path>.txt, whatever is currently published there.
+`tv describe --apply` runs this draft. `tv all --apply` can run it after captions.
 llama.cpp (`llama-cli --single-turn`) writes the words from a local GGUF file.
 A blank title and description are filled in. If either is already set, those
 stay put and the draft is stored as `title_ai` and `description_ai`.
@@ -480,7 +480,7 @@ def find_llama() -> str:
         return str(Path(name))
     found = shutil.which(name)
     if found is None:
-        raise SystemExit("llama-cli is not on PATH. brew install llama.cpp")
+        raise SystemExit(f"{name} is not on PATH. Install llama.cpp, or set LLAMA in media.env.")
     return found
 
 
@@ -489,16 +489,16 @@ def resolve_model(given: str | None) -> Path:
     if raw:
         path = Path(raw).expanduser()
         if not path.is_file():
-            raise SystemExit(f"Llama model not found: {path}")
+            raise SystemExit(f"Llama model not found: {path}. Set LLAMA_CPP_MODEL in media.env.")
         return path
     folder = Path.home() / "models"
     found = sorted(folder.glob("*.gguf")) if folder.is_dir() else []
     if len(found) == 1:
         return found[0]
     if not found:
-        raise SystemExit("No GGUF model. Put one in ~/models or set LLAMA_CPP_MODEL.")
+        raise SystemExit("No GGUF model. Put one in ~/models or set LLAMA_CPP_MODEL in media.env.")
     names = ", ".join(path.name for path in found)
-    raise SystemExit(f"Several GGUF models in ~/models ({names}). Set LLAMA_CPP_MODEL.")
+    raise SystemExit(f"Several GGUF models in ~/models ({names}). Set LLAMA_CPP_MODEL in media.env.")
 
 
 def llama_argv(binary: str, model: Path, prompt_file: Path) -> list[str]:

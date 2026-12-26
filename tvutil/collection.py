@@ -16,9 +16,22 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from tvutil.captions import plan as caption_plan
-from tvutil.captions import transcribe
+from tvutil.cleanup import ollama_settings
 from tvutil.describe import caption_hash_stale, describe, drafts_broken
+from tvutil.sources import (
+    SOURCE_NAMES,
+    SOURCE_ROOT,
+    adopt_captions,
+    adopt_plan,
+    adopt_whisper_hashes,
+    generate_ollama,
+    generate_whisper,
+    published_exists,
+    source_sidecars,
+    source_stem,
+    video_stem,
+    whisper_plan,
+)
 from tvutil.catalog import (
     NEW_FILE_COMMENT,
     Folder,
@@ -55,6 +68,7 @@ COLLECTION_FIELDS = (
     "whisper_replacements",
     "captions_replacements",
     "caption_cleanup",
+    "caption_precedence",
 )
 KALTURA_COLLECTION_FIELDS = (
     "kaltura_partner_id",
@@ -70,6 +84,11 @@ ENTRY_TEXT_FIELDS = (
     "tags_ai",
     "caption_at",
     "caption_by",
+    "caption_source_sha256",
+    "whisper_caption_sha256",
+    "ollama_caption_sha256",
+    "ollama_whisper_sha256",
+    "rev_caption_sha256",
     "ai_caption_sha256",
     "added_at",
     "container_creation",
@@ -569,7 +588,7 @@ def discovered_files(collection: Collection) -> list[str]:
     return [rel for rel in videos_in(collection.folder.path) if rel not in collection.folder.entries]
 
 
-RESERVED_FOLDERS = {"captions", "whisper", "kaltura", "kaltura-upload", "archive"}
+RESERVED_FOLDERS = {"captions", "whisper", "kaltura", "kaltura-upload", "caption-sources", "archive"}
 
 
 def folders_in(collection: Collection) -> list[str]:
@@ -578,7 +597,7 @@ def folders_in(collection: Collection) -> list[str]:
     root = collection.path
     for dirpath, dirnames, _filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root)
-        skip = {"captions", "whisper", "kaltura", "kaltura-upload"}
+        skip = {"captions", "whisper", "kaltura", "kaltura-upload", "caption-sources"}
         if rel_dir == Path("."):
             skip.add("archive")
         dirnames[:] = sorted(name for name in dirnames if not name.startswith(".") and name not in skip)
@@ -666,7 +685,7 @@ def delete_video(collection: Collection, rel: str) -> None:
         raise ArchiveError(f"{rel}: path leaves the folder")
     _ensure_unchanged(collection)
     video = collection.path / rel
-    captions = caption_sidecars(collection, rel)
+    captions = caption_sidecars(collection, rel) + source_sidecars(collection.path, rel)
     try:
         if video.is_file():
             video.unlink()
@@ -702,12 +721,16 @@ def delete_folder(collection: Collection, folder: str) -> None:
             video = collection.path / rel
             if video.is_file():
                 video.unlink()
-            for caption in caption_sidecars(collection, rel):
+            for caption in caption_sidecars(collection, rel) + source_sidecars(collection.path, rel):
                 caption.unlink()
             collection.folder.entries.pop(rel, None)
         caption_dir = collection.path / "captions" / folder
         if caption_dir.is_dir():
             shutil.rmtree(caption_dir)
+        for source in SOURCE_NAMES:
+            source_dir = collection.path / SOURCE_ROOT / source / folder
+            if source_dir.is_dir():
+                shutil.rmtree(source_dir)
         shutil.rmtree(path)
         save_collection(collection)
     except Exception:
@@ -885,6 +908,10 @@ def archive_item(collection: Collection, rel: str, *, when: date | None = None) 
         dest = root / Path(caption_rel(rel)).parent / archived_filename(caption.name, day)
         moves.append((caption, dest))
         dest_captions.append(dest)
+    for caption in source_sidecars(collection.path, rel):
+        dest = _archived_source_dest(root, collection.path, caption, day)
+        moves.append((caption, dest))
+        dest_captions.append(dest)
     for _src, dest in moves:
         if dest.exists():
             raise ArchiveError(f"archive already has {dest}")
@@ -947,6 +974,14 @@ def unarchive_item(collection: Collection, rel: str) -> ArchiveMove:
         if live_caption.exists():
             raise ArchiveError(f"live caption already exists: {live_caption}")
         moves.append((source_caption, live_caption))
+        restored_captions.append(live_caption)
+    for live_caption in source_sidecars(collection.path, rel):
+        if live_caption.exists():
+            raise ArchiveError(f"live caption already exists: {live_caption}")
+    for live_caption, archived_caption in _archived_source_pairs(collection, rel, day, source_video, root):
+        if live_caption.exists():
+            raise ArchiveError(f"live caption already exists: {live_caption}")
+        moves.append((archived_caption, live_caption))
         restored_captions.append(live_caption)
     for src, dest in moves:
         if dest.exists():
@@ -1032,29 +1067,52 @@ def refresh_metadata(collection: Collection, rel: str) -> list[str]:
 
 
 def make_captions(collection: Collection, rel: str, *, force: bool = False) -> str:
-    """Transcribe one video, then draft AI title, description, and tags.
+    """Generate source captions, adopt them, then draft AI title, description, and tags.
 
-    Uses the same Whisper and llama.cpp path as ``tv captions --apply --only``.
-    Existing title, description, and tags stay put; the new draft goes to
-    ``title_ai``, ``description_ai``, and ``tags_ai`` unless those catalog
-    fields are blank.
+    Uses the same Whisper, optional Ollama, adopt, and llama.cpp path as the
+    caption commands. Existing title, description, and tags stay put; the new
+    draft goes to ``title_ai``, ``description_ai``, and ``tags_ai`` unless those
+    catalog fields are blank.
     """
     if not (collection.path / rel).is_file():
         raise CaptionError(f"{rel} is not in the folder")
     _ensure_tool_path()
     caption = collection.path / caption_rel(rel)
-    planned = caption_plan(collection.folder, only=[rel], force=force)
-    need_captions = force or any(state.startswith("transcribe") for _rel, state in planned)
-    if need_captions:
-        try:
-            failures, wrote = transcribe(collection.folder, only=[rel], force=force)
-        except SystemExit as exc:
-            raise CaptionError(str(exc)) from exc
-        if wrote or is_dirty(collection):
+    planned = whisper_plan(collection.folder, only=[rel], force=force)
+    published = published_exists(collection.path, rel)
+    need_whisper = force or (
+        not published and any(state.startswith("transcribe") for _rel, state in planned)
+    )
+    try:
+        if need_whisper:
+            failures, _wrote = generate_whisper(collection.folder, only=[rel], force=force)
+            if failures:
+                raise CaptionError(f"captions were not written for {rel}")
+        else:
+            adopt_whisper_hashes(collection.folder, only=[rel])
+        if ollama_settings() is not None:
+            generate_ollama(collection.folder, only=[rel], force=force)
+        adopt_rows = adopt_plan(collection.folder, only=[rel], force=force, source=None)
+        need_adopt = force or any(
+            state.startswith(("adopt ", "replace ")) for _name, state in adopt_rows
+        )
+        if need_adopt:
+            _code, wrote = adopt_captions(
+                collection.folder,
+                apply=True,
+                only=[rel],
+                force=force,
+                source=None,
+            )
+            if wrote or is_dirty(collection):
+                save_collection(collection)
+        elif is_dirty(collection):
             save_collection(collection)
-        if failures or not caption.is_file():
-            raise CaptionError(f"captions were not written for {rel}")
-    elif not caption.is_file():
+    except SystemExit as exc:
+        raise CaptionError(str(exc)) from exc
+    except ValueError as exc:
+        raise CaptionError(str(exc)) from exc
+    if not caption.is_file():
         raise CaptionError(f"captions were not written for {rel}")
     transcript = transcript_path(collection, rel)
     if transcript.is_file():
@@ -1065,7 +1123,7 @@ def make_captions(collection: Collection, rel: str, *, force: bool = False) -> s
 def generate_ai_text(collection: Collection, rel: str, *, force: bool = False) -> str:
     """Draft title, description, and tags from the caption transcript.
 
-    Uses the same llama.cpp path as the draft half of ``tv captions --apply``.
+    Uses the same llama.cpp path as ``tv describe --apply``.
     Existing title, description, and tags stay put; the new draft goes to
     ``title_ai``, ``description_ai``, and ``tags_ai`` unless those catalog
     fields are blank. A finished draft is left alone unless ``force`` is set
@@ -1158,7 +1216,12 @@ def replace_archived(
         raise ArchiveError(f"{dest_rel} is already named in media.yaml")
     if source.resolve() == dest.resolve() or (replacing_live and source.resolve() == live.resolve()):
         raise ArchiveError("choose a different video file to copy in")
-    caption_moves = _replacement_caption_moves(collection, rel, dest_rel) if replacing_live else []
+    caption_moves = (
+        _replacement_caption_moves(collection, rel, dest_rel)
+        + _replacement_source_moves(collection, rel, dest_rel)
+        if replacing_live
+        else []
+    )
     _ensure_unchanged(collection)
     dest.parent.mkdir(parents=True, exist_ok=True)
     stash: Path | None = None
@@ -1216,6 +1279,28 @@ def _replacement_caption_moves(collection: Collection, rel: str, dest_rel: str) 
     return moves
 
 
+def _replacement_source_moves(collection: Collection, rel: str, dest_rel: str) -> list[tuple[Path, Path]]:
+    if rel == dest_rel:
+        return []
+    moves: list[tuple[Path, Path]] = []
+    old_files = source_sidecars(collection.path, rel)
+    new_files = {path.name: path for path in source_sidecars(collection.path, dest_rel)}
+    for src in old_files:
+        dest = _source_sidecar_dest(collection.path, dest_rel, src)
+        if dest.exists() or dest.name in new_files:
+            raise ArchiveError(f"{dest.relative_to(collection.path)} is already in the folder")
+        moves.append((src, dest))
+    return moves
+
+
+def _source_sidecar_dest(root: Path, dest_rel: str, src: Path) -> Path:
+    relative = src.relative_to(root)
+    parts = relative.parts
+    if parts[0] == SOURCE_ROOT and len(parts) >= 3:
+        return source_stem(root, parts[1], dest_rel).with_suffix(src.suffix)
+    return src.with_name(Path(dest_rel).name).with_suffix(src.suffix)
+
+
 def _item(folder: Folder, rel: str, findings: list) -> MediaItem:
     in_manifest = rel in folder.entries
     video_exists = (folder.path / rel).is_file()
@@ -1245,7 +1330,7 @@ def _item(folder: Folder, rel: str, findings: list) -> MediaItem:
     manifest_status = "yes" if in_manifest else "no"
     details = [f"{item.kind}: {item.detail}" for item in findings]
     problem_kinds = {item.kind for item in problems(findings)}
-    warning = any(item.kind in ("captions", "describe") for item in findings)
+    warning = any(item.kind in ("captions", "describe", "sources") for item in findings)
     broken_ai = in_manifest and isinstance(raw, dict) and drafts_broken(entry)
     stale_ai = in_manifest and isinstance(raw, dict) and caption_hash_stale(folder, rel, entry)
     if broken_ai:
@@ -1454,6 +1539,61 @@ def _archived_video_path(collection: Collection, rel: str, entry: dict[str, Any]
     if not ARCHIVE_DATE.fullmatch(day):
         raise ArchiveError(f"{rel}: archived_at is missing")
     return archive_destination(collection, rel, day)
+
+
+def _archived_source_dest(archive: Path, collection: Path, caption: Path, day: str) -> Path:
+    relative = caption.relative_to(collection)
+    return archive / relative.parent / archived_filename(caption.name, day)
+
+
+def _archived_source_pairs(
+    collection: Collection,
+    rel: str,
+    day: str,
+    source_video: Path,
+    root: Path,
+) -> list[tuple[Path, Path]]:
+    pairs: list[tuple[Path, Path]] = []
+    stems: list[tuple[Path, Path]] = []
+    for source in SOURCE_NAMES:
+        stems.append(
+            (
+                source_stem(collection.path, source, rel),
+                root / SOURCE_ROOT / source / Path(video_stem(rel)).parent,
+            )
+        )
+    for live_stem, archive_folder in stems:
+        for suffix in CAPTION_SUFFIXES:
+            live = live_stem.with_suffix(suffix)
+            archived = _archived_named_caption(archive_folder, live.name, suffix, day, source_video)
+            if archived is None:
+                continue
+            pairs.append((live, archived))
+    return pairs
+
+
+def _archived_named_caption(
+    folder: Path,
+    live_name: str,
+    suffix: str,
+    day: str,
+    source_video: Path,
+) -> Path | None:
+    dated = archived_filename(live_name, day) if ARCHIVE_DATE.fullmatch(day) else ""
+    candidates = []
+    if dated:
+        candidates.append(folder / Path(dated).with_suffix(suffix).name)
+    candidates.append(folder / Path(live_name).with_suffix(suffix).name)
+    stem = source_video.stem
+    candidates.append(folder / f"{stem}{suffix}")
+    seen: set[Path] = set()
+    for path in candidates:
+        if path in seen:
+            continue
+        seen.add(path)
+        if path.is_file():
+            return path
+    return None
 
 
 def _archived_caption_path(

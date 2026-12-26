@@ -9,8 +9,20 @@ import sys
 import time
 from pathlib import Path
 
-from tvutil.captions import plan, transcribe
-from tvutil.describe import describe, plan as describe_plan
+from tvutil.cleanup import ollama_settings
+from tvutil.describe import describe as run_describe, plan as describe_plan
+from tvutil.ready import describe_unavailable, ollama_unavailable, ollama_unconfigured, whisper_unavailable
+from tvutil.sources import (
+    SOURCE_NAMES,
+    adopt_captions,
+    adopt_plan,
+    caption_status,
+    adopt_whisper_hashes,
+    generate_ollama,
+    generate_whisper,
+    ollama_plan,
+    whisper_plan,
+)
 from tvutil.catalog import (
     add_missing,
     apply_meta,
@@ -63,12 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     kaltura = sub.add_parser(
         "kaltura",
-        help="Download Kaltura captions into kaltura/, matching the captions/ layout",
+        help="Download Kaltura captions into caption-sources/kaltura/",
     )
     _folder_arg(kaltura)
     kaltura.add_argument("--apply", action="store_true", help="Write kaltura_id, download captions, and store the raw hash. The default lists the matches.")
-    kaltura.add_argument("--adopt", action="store_true", help="Also write captions/ from the Kaltura track after replacements. Needs --apply to write.")
-    kaltura.add_argument("--force", action="store_true", help="Download again even when the raw Kaltura hash is unchanged. With --adopt, also re-adopt.")
+    kaltura.add_argument("--force", action="store_true", help="Download again even when the raw Kaltura hash is unchanged.")
     kaltura.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
     upload = sub.add_parser(
@@ -96,20 +107,51 @@ def build_parser() -> argparse.ArgumentParser:
 
     captions = sub.add_parser(
         "captions",
-        help="Transcribe into captions/, then draft AI title, description, and tags",
+        help="Generate caption sources, adopt published captions, or show caption status",
     )
-    _folder_arg(captions)
-    captions.add_argument("--apply", action="store_true", help="Run Whisper, record caption_media_size, caption_at, and caption_by, then draft AI text. The default lists what it would do.")
-    captions.add_argument("--force", action="store_true", help="Replace captions that already exist, and draft the AI fields again.")
-    captions.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
-    captions.add_argument("--model", default=None, help="GGUF model file for the AI draft (default: $LLAMA_CPP_MODEL, or the only .gguf in ~/models).")
+    caption_sub = captions.add_subparsers(dest="caption_op", required=False)
 
-    every = sub.add_parser("all", help="Run init, meta, and captions")
+    whisper = caption_sub.add_parser("whisper", help="Transcribe into caption-sources/whisper/")
+    _folder_arg(whisper)
+    whisper.add_argument("--apply", action="store_true", help="Run Whisper. The default lists what it would do.")
+    whisper.add_argument("--force", action="store_true", help="Replace Whisper sources that already exist.")
+    whisper.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
+    ollama = caption_sub.add_parser("ollama", help="Clean Whisper sources into caption-sources/ollama/")
+    _folder_arg(ollama)
+    ollama.add_argument("--apply", action="store_true", help="Run Ollama cleanup. The default lists what it would do.")
+    ollama.add_argument("--force", action="store_true", help="Replace Ollama sources that already exist.")
+    ollama.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
+    adopt = caption_sub.add_parser("adopt", help="Publish captions/ from the chosen caption source")
+    _folder_arg(adopt)
+    adopt.add_argument("--apply", action="store_true", help="Write captions/ and caption metadata. The default lists what it would do.")
+    adopt.add_argument("--force", action="store_true", help="Replace published captions even when the adopted source hash still matches.")
+    adopt.add_argument("--source", choices=SOURCE_NAMES, default=None, help="Use only this source. The default follows caption_precedence.")
+    adopt.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
+    status = caption_sub.add_parser("status", help="Count caption sources and published captions")
+    _folder_arg(status)
+
+    describe_cmd = sub.add_parser(
+        "describe",
+        help="Draft AI title, description, and tags from captions/",
+    )
+    _folder_arg(describe_cmd)
+    describe_cmd.add_argument("--apply", action="store_true", help="Write the drafts. The default lists what it would do.")
+    describe_cmd.add_argument(
+        "--force",
+        action="store_true",
+        help="Draft again even when the AI fields already match the caption transcript.",
+    )
+    describe_cmd.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
+    every = sub.add_parser("all", help="Run init, meta, caption generation, adopt, and drafts")
     _folder_arg(every)
     every.add_argument(
         "--apply",
         action="store_true",
-        help="Write media.yaml, transcribe, and draft titles. The default is a dry run.",
+        help="Write media.yaml, generate sources, adopt missing captions, and draft titles. The default is a dry run.",
     )
 
     qa = sub.add_parser("qa", help="Play a published catalog in a browser")
@@ -200,6 +242,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "help":
         parser.print_help()
         return 0
+    if args.cmd == "captions" and not args.caption_op:
+        try:
+            parser.parse_args(["captions", "--help"])
+        except SystemExit as exc:
+            return int(exc.code or 0)
+        return 0
     if args.cmd == "qa":
         from tvutil.qa import main as qa_main
 
@@ -222,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return _write(folder, apply_meta(folder, only=args.only, everything=args.all), apply=args.apply)
     if args.cmd == "kaltura":
-        return _kaltura(folder, apply=args.apply, force=args.force, adopt=args.adopt, only=args.only)
+        return _kaltura(folder, apply=args.apply, force=args.force, only=args.only)
     if args.cmd == "kaltura-upload":
         return _kaltura_upload(folder, apply=args.apply)
     if args.cmd == "replace":
@@ -230,13 +278,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "segment":
         return _segment(folder, apply=args.apply, only=args.only)
     if args.cmd == "captions":
-        return _captions(
-            folder,
-            apply=args.apply,
-            force=args.force,
-            only=args.only,
-            model=args.model,
-        )
+        return _captions(folder, args)
+    if args.cmd == "describe":
+        return _describe(folder, apply=args.apply, force=args.force, only=args.only)
     if args.cmd == "all":
         return _all(folder, apply=args.apply)
     parser.error(f"unknown command {args.cmd}")
@@ -360,6 +404,26 @@ def _need_drafts(rows: list[tuple[str, str]]) -> bool:
     return any(state.startswith(("draft ", "adopt ")) for _rel, state in rows)
 
 
+def _all_need_whisper(folder, whisper_rows: list[tuple[str, str]]) -> bool:
+    """tv all generates Whisper sources only when published captions are missing or stale."""
+    from tvutil.captions import stored_caption_size
+    from tvutil.sources import published_exists
+
+    planned = {rel: state for rel, state in whisper_rows}
+    for rel, state in planned.items():
+        if not state.startswith("transcribe"):
+            continue
+        path = folder.path / rel
+        if not path.is_file():
+            return True
+        if not published_exists(folder.path, rel):
+            return True
+        stored = stored_caption_size(folder, rel)
+        if stored is not None and stored != path.stat().st_size:
+            return True
+    return False
+
+
 def _print_caption_plan(caption_rows: list[tuple[str, str]], draft_rows: list[tuple[str, str]]) -> None:
     for rel, state in caption_rows:
         print(f"{state}  {rel}")
@@ -373,13 +437,17 @@ def _draft_ready(folder, *, only: list[str], force: bool, model: str | None) -> 
     rows = describe_plan(folder, only=only, force=force)
     if not force and not _need_drafts(rows):
         return 0, 0
-    return describe(
-        folder,
-        only=only,
-        force=force,
-        model=model,
-        timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
-    )
+    try:
+        return run_describe(
+            folder,
+            only=only,
+            force=force,
+            model=model,
+            timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
+        )
+    except SystemExit as exc:
+        print(str(exc).strip() or "describe stopped", file=sys.stderr)
+        return 1, 0
 
 
 def _replace(folder, *, apply: bool, only: list[str]) -> int:
@@ -421,7 +489,7 @@ def _kaltura_upload(folder, *, apply: bool) -> int:
         return 1
 
 
-def _kaltura(folder, *, apply: bool, force: bool, adopt: bool, only: list[str]) -> int:
+def _kaltura(folder, *, apply: bool, force: bool, only: list[str]) -> int:
     from tvutil.kaltura import KalturaClient, KalturaError, collection_kaltura, pull
 
     if not folder.exists:
@@ -430,7 +498,7 @@ def _kaltura(folder, *, apply: bool, force: bool, adopt: bool, only: list[str]) 
     try:
         partner, service, _playlist = collection_kaltura(folder)
         client = KalturaClient(partner, service)
-        code, wrote = pull(folder, client, apply=apply, force=force, adopt=adopt, only=only)
+        code, wrote = pull(folder, client, apply=apply, force=force, only=only)
         if apply and wrote:
             save(folder)
             print(f"Wrote {folder.yaml_path}")
@@ -440,56 +508,192 @@ def _kaltura(folder, *, apply: bool, force: bool, adopt: bool, only: list[str]) 
         return 1
 
 
-def _captions(folder, *, apply: bool, force: bool, only: list[str], model: str | None) -> int:
-    """Transcribe, then draft AI title, description, and tags from the transcript."""
-    caption_rows = plan(folder, only=only, force=force)
-    draft_rows = describe_plan(folder, only=only, force=force) if folder.exists else []
+def _captions(folder, args) -> int:
+    if args.caption_op == "status":
+        return caption_status(folder)
+    if args.caption_op == "whisper":
+        return _caption_whisper(folder, apply=args.apply, force=args.force, only=args.only)
+    if args.caption_op == "ollama":
+        return _caption_ollama(folder, apply=args.apply, force=args.force, only=args.only)
+    if args.caption_op == "adopt":
+        return _caption_adopt(
+            folder,
+            apply=args.apply,
+            force=args.force,
+            only=args.only,
+            source=args.source,
+        )
+    print(f"unknown captions command {args.caption_op}", file=sys.stderr)
+    return 2
+
+
+def _blocked(reason: str | None) -> int | None:
+    if not reason:
+        return None
+    print(reason, file=sys.stderr)
+    return 1
+
+
+def _caption_whisper(folder, *, apply: bool, force: bool, only: list[str]) -> int:
+    rows = whisper_plan(folder, only=only, force=force)
+    if any(state.startswith("transcribe") for _rel, state in rows):
+        blocked = _blocked(whisper_unavailable())
+        if blocked:
+            return blocked
     if not apply:
-        if not caption_rows and not draft_rows:
+        if not rows:
             print("No videos.")
             return 0
-        _print_caption_plan(caption_rows, draft_rows)
-        print("\nDry run. Pass --apply to transcribe and draft titles.")
+        for rel, state in rows:
+            print(f"{state}  {rel}")
+        print("\nDry run. Pass --apply to write caption-sources/whisper/.")
         return 0
-    need_captions = force or any(state.startswith("transcribe") for _rel, state in caption_rows)
-    failures = 0
     started = time.monotonic()
-    if need_captions:
-        caption_failures, wrote = transcribe(folder, only=only, force=force)
-        failures += caption_failures
-        if wrote:
-            save(folder)
-            print(f"Wrote {folder.yaml_path}")
-    if folder.exists:
-        draft_failures, drafted = _draft_ready(folder, only=only, force=force, model=model)
-        failures += draft_failures
-        if drafted:
-            save(folder)
-            print(f"Wrote {folder.yaml_path}")
+    try:
+        failures, wrote = generate_whisper(folder, only=only, force=force)
+    except SystemExit as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if wrote:
+        save(folder)
+        print(f"Wrote {folder.yaml_path}")
+    print(f"time  total {format_elapsed(time.monotonic() - started)}")
+    return 1 if failures else 0
+
+
+def _caption_ollama(folder, *, apply: bool, force: bool, only: list[str]) -> int:
+    rows = ollama_plan(folder, only=only, force=force)
+    blocked = _blocked(ollama_unconfigured())
+    if blocked:
+        return blocked
+    if any(state.startswith("clean ") for _rel, state in rows):
+        blocked = _blocked(ollama_unavailable(folder.path))
+        if blocked:
+            return blocked
+    if not apply:
+        if not rows:
+            print("No videos.")
+            return 0
+        for rel, state in rows:
+            print(f"{state}  {rel}")
+        print("\nDry run. Pass --apply to write caption-sources/ollama/.")
+        return 0
+    started = time.monotonic()
+    try:
+        failures, wrote = generate_ollama(folder, only=only, force=force)
+    except SystemExit as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if wrote:
+        save(folder)
+        print(f"Wrote {folder.yaml_path}")
+    print(f"time  total {format_elapsed(time.monotonic() - started)}")
+    return 1 if failures else 0
+
+
+def _caption_adopt(folder, *, apply: bool, force: bool, only: list[str], source: str | None) -> int:
+    try:
+        code, wrote = adopt_captions(folder, apply=apply, only=only, force=force, source=source)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if apply and wrote:
+        save(folder)
+        print(f"Wrote {folder.yaml_path}")
+    return code
+
+
+def _describe(folder, *, apply: bool, force: bool, only: list[str]) -> int:
+    """Draft AI text from the published captions. Dry run unless --apply."""
+    if not folder.exists:
+        print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
+        return 1
+    rows = describe_plan(folder, only=only, force=force)
+    if any(state.startswith("draft ") for _rel, state in rows):
+        blocked = _blocked(describe_unavailable())
+        if blocked:
+            return blocked
+    if not apply:
+        if not rows:
+            print("No videos.")
+            return 0
+        for rel, state in rows:
+            print(f"{state}  {rel}")
+        if not _need_drafts(rows):
+            print("\nNothing to draft.")
+            return 0
+        print("\nDry run. Pass --apply to draft AI title, description, and tags from captions/.")
+        return 0
+    started = time.monotonic()
+    try:
+        failures, wrote = run_describe(
+            folder,
+            only=only,
+            force=force,
+            model=None,
+            timeout=int(os.environ.get("LLAMA_TIMEOUT", "600")),
+        )
+    except SystemExit as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if wrote:
+        save(folder)
+        print(f"Wrote {folder.yaml_path}")
     print(f"time  total {format_elapsed(time.monotonic() - started)}")
     return 1 if failures else 0
 
 
 def _all(folder, *, apply: bool) -> int:
-    """Init, then meta, then captions.
+    """Init, then meta, then caption sources, adopt, and drafts.
 
-    A dry run lists every step. --apply writes the catalog, transcribes videos
-    that have no captions or whose media file changed size since the caption
-    was made, and drafts titles from transcripts that are ready.
+    A dry run lists every step. --apply writes the catalog, generates missing
+    Whisper and optional Ollama sources, adopts missing published captions,
+    and drafts titles from transcripts that are ready.
     """
     init_notes = add_missing(folder, hint=None)
     meta_notes = apply_meta(folder, only=[], everything=False)
-    caption_rows = plan(folder, only=[], force=False)
+    whisper_rows = whisper_plan(folder, only=[], force=False)
+    planned_ollama = ollama_plan(folder, only=[], force=False)
+    ollama_configured = ollama_settings() is not None
+    ollama_rows = planned_ollama if ollama_configured else []
+    ollama_skip = ""
+    if not ollama_configured and any(
+        state.startswith(("clean ", "adopt hash")) for _rel, state in planned_ollama
+    ):
+        ollama_skip = "OLLAMA_MODEL is unset. Set it in media.env to run tv captions ollama."
+    adopt_rows = adopt_plan(folder, only=[], force=False, source=None)
     draft_rows = describe_plan(folder, only=[], force=False)
-    if not init_notes and not meta_notes and not caption_rows and not draft_rows:
+    if (
+        not init_notes
+        and not meta_notes
+        and not whisper_rows
+        and not ollama_rows
+        and not adopt_rows
+        and not draft_rows
+    ):
         print("No videos.")
         return 0
 
     yaml_changing = [
         line for line in init_notes + meta_notes if line.startswith(("add ", "meta ", "course_hint"))
     ]
-    need_captions = any(state.startswith("transcribe") for _rel, state in caption_rows)
+    need_whisper = _all_need_whisper(folder, whisper_rows)
+    need_whisper_hash = any(state.startswith("adopt hash") for _rel, state in whisper_rows)
+    need_ollama = any(state.startswith(("clean ", "adopt hash")) for _rel, state in ollama_rows)
+    need_adopt = any(state.startswith(("adopt ", "replace ")) for _rel, state in adopt_rows)
     need_drafts = _need_drafts(draft_rows)
+    if need_whisper:
+        blocked = _blocked(whisper_unavailable())
+        if blocked:
+            return blocked
+    if need_ollama and any(state.startswith("clean ") for _rel, state in ollama_rows):
+        blocked = _blocked(ollama_unavailable(folder.path))
+        if blocked:
+            return blocked
+    if any(state.startswith("draft ") for _rel, state in draft_rows):
+        blocked = _blocked(describe_unavailable())
+        if blocked:
+            return blocked
 
     if not apply:
         print("init")
@@ -498,12 +702,36 @@ def _all(folder, *, apply: bool) -> int:
         print("\nmeta")
         for line in meta_notes:
             print(line)
-        print("\ncaptions")
-        _print_caption_plan(caption_rows, draft_rows)
-        if not yaml_changing and not need_captions and not need_drafts:
+        print("\nwhisper")
+        for rel, state in whisper_rows:
+            if need_whisper or not state.startswith("transcribe"):
+                print(f"{state}  {rel}")
+            else:
+                print(f"keep published captions  {rel}")
+        if ollama_rows or ollama_skip:
+            print("\nollama")
+            if ollama_skip:
+                print(f"skipped  {ollama_skip}")
+            for rel, state in ollama_rows:
+                print(f"{state}  {rel}")
+        print("\nadopt")
+        for rel, state in adopt_rows:
+            print(f"{state}  {rel}")
+        print("\ndrafts")
+        for rel, state in draft_rows:
+            if state.startswith(("draft ", "adopt ", "have ")):
+                print(f"{state}  {rel}")
+        if (
+            not yaml_changing
+            and not need_whisper
+            and not need_whisper_hash
+            and not need_ollama
+            and not need_adopt
+            and not need_drafts
+        ):
             print("\nNothing to change.")
             return 0
-        print("\nDry run. Pass --apply to write media.yaml, transcribe, and draft titles.")
+        print("\nDry run. Pass --apply to write media.yaml, generate captions, adopt, and draft titles.")
         return 0
 
     print("init")
@@ -512,21 +740,58 @@ def _all(folder, *, apply: bool) -> int:
     print("\nmeta")
     for line in meta_notes:
         print(line)
-    if not yaml_changing and not need_captions and not need_drafts:
+    if (
+        not yaml_changing
+        and not need_whisper
+        and not need_whisper_hash
+        and not need_ollama
+        and not need_adopt
+        and not need_drafts
+    ):
         print("\nNothing to change.")
         return 0
     if yaml_changing:
         save(folder)
         print(f"\nWrote {folder.yaml_path}")
     failures = 0
-    if need_captions or need_drafts:
-        print("\ncaptions")
-        if need_captions:
-            caption_failures, wrote_captions = transcribe(folder, only=[], force=False)
-            failures += caption_failures
-            if wrote_captions:
-                save(folder)
-                print(f"Wrote {folder.yaml_path}")
+    yaml_wrote = False
+    if need_whisper:
+        print("\nwhisper")
+        try:
+            caption_failures, whisper_wrote = generate_whisper(folder, only=[], force=False)
+        except SystemExit as exc:
+            print(str(exc).strip() or "whisper stopped", file=sys.stderr)
+            return 1
+        failures += caption_failures
+        yaml_wrote = yaml_wrote or whisper_wrote
+    elif need_whisper_hash:
+        print("\nwhisper")
+        yaml_wrote = adopt_whisper_hashes(folder, only=[]) or yaml_wrote
+    if ollama_skip:
+        print("\nollama")
+        print(f"skipped  {ollama_skip}")
+    if need_ollama:
+        print("\nollama")
+        try:
+            ollama_failures, ollama_wrote = generate_ollama(folder, only=[], force=False)
+        except SystemExit as exc:
+            print(str(exc).strip() or "ollama stopped", file=sys.stderr)
+            return 1
+        failures += ollama_failures
+        yaml_wrote = yaml_wrote or ollama_wrote
+    if yaml_wrote:
+        save(folder)
+        print(f"Wrote {folder.yaml_path}")
+    if need_adopt or need_whisper or need_ollama:
+        print("\nadopt")
+        adopt_code, wrote_captions = adopt_captions(
+            folder, apply=True, only=[], force=False, source=None
+        )
+        failures += adopt_code
+        if wrote_captions:
+            save(folder)
+            print(f"Wrote {folder.yaml_path}")
+    if need_drafts or need_adopt:
         draft_failures, wrote = _draft_ready(folder, only=[], force=False, model=None)
         failures += draft_failures
         if wrote:

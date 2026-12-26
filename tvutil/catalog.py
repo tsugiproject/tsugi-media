@@ -16,6 +16,7 @@ from typing import Any
 from tvutil.yamlio import YamlError, load_file, sorted_entry_paths, write_file
 
 VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpg", ".mpeg"}
+SKIP_COLLECTION_DIRS = {"captions", "whisper", "kaltura", "kaltura-upload", "caption-sources"}
 CAPTION_EXT = {".vtt", ".srt"}
 CAPTION_HEAD_LINES = 12
 VTT_CUE = re.compile(
@@ -107,7 +108,7 @@ def videos_in(folder: Path) -> list[str]:
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(folder):
         rel_dir = Path(dirpath).relative_to(folder)
-        skip = {"captions", "whisper", "kaltura", "kaltura-upload"}
+        skip = set(SKIP_COLLECTION_DIRS)
         if rel_dir == Path("."):
             skip.add("archive")
         dirnames[:] = sorted(name for name in dirnames if not name.startswith(".") and name not in skip)
@@ -127,7 +128,11 @@ def caption_files_in(folder: Path) -> list[str]:
         rel_dir = Path(dirpath).relative_to(folder)
         dirnames[:] = sorted(name for name in dirnames if not name.startswith("."))
         if rel_dir == Path("."):
-            dirnames[:] = [name for name in dirnames if name not in {"archive", "kaltura", "kaltura-upload"}]
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if name not in {"archive", "kaltura", "kaltura-upload", "caption-sources"}
+            ]
         for name in filenames:
             if name.startswith("."):
                 continue
@@ -532,7 +537,7 @@ def check_folder(folder: Folder, *, hashes: bool, probe: bool = True) -> list[Fi
                     Finding(
                         "captions",
                         rel,
-                        f"caption_media_size {caption_size}; file is {disk_size}; tv captions will transcribe again",
+                        f"caption_media_size {caption_size}; file is {disk_size}; tv captions whisper, then tv captions adopt --force",
                     )
                 )
         transcript = folder.path / Path(caption_rel(rel)).with_suffix(".txt")
@@ -542,9 +547,10 @@ def check_folder(folder: Folder, *, hashes: bool, probe: bool = True) -> list[Fi
                 Finding(
                     "describe",
                     rel,
-                    "ai_caption_sha256 does not match the caption transcript; tv captions will draft again",
+                    "ai_caption_sha256 does not match the caption transcript; tv describe will draft again",
                 )
             )
+        findings.extend(_source_hash_findings(folder, rel, entry))
     for rel in on_disk:
         note_video(rel)
         if rel not in entries:
@@ -556,9 +562,58 @@ def check_folder(folder: Folder, *, hashes: bool, probe: bool = True) -> list[Fi
     return findings
 
 
+def _source_hash_findings(folder: Folder, rel: str, entry: dict) -> list[Finding]:
+    """Warn when a stored caption-source hash no longer matches the file."""
+    from tvutil.sources import (
+        CAPTION_SOURCE_SHA,
+        OLLAMA_WHISPER_SHA,
+        SOURCE_NAMES,
+        SOURCE_SHA,
+        source_digest,
+        source_hash_stale,
+        stored_caption_by,
+        stored_sha,
+    )
+
+    findings: list[Finding] = []
+    for source in SOURCE_NAMES:
+        if not source_hash_stale(folder, rel, source):
+            continue
+        field = SOURCE_SHA[source]
+        findings.append(
+            Finding(
+                "sources",
+                rel,
+                f"{field} does not match caption-sources/{source}; the {source} file changed",
+            )
+        )
+    by = stored_caption_by(folder, rel)
+    adopted = stored_sha(folder, rel, CAPTION_SOURCE_SHA)
+    current = source_digest(folder.path, by, rel) if by in SOURCE_NAMES else ""
+    if adopted and current and adopted != current:
+        findings.append(
+            Finding(
+                "sources",
+                rel,
+                f"{CAPTION_SOURCE_SHA} does not match caption-sources/{by}; tv captions adopt will republish",
+            )
+        )
+    stored_from = text_of(entry.get(OLLAMA_WHISPER_SHA)).lower()
+    whisper_hash = source_digest(folder.path, "whisper", rel)
+    if stored_from and whisper_hash and stored_from != whisper_hash:
+        findings.append(
+            Finding(
+                "sources",
+                rel,
+                "ollama_whisper_sha256 does not match the Whisper source; tv captions ollama will clean again",
+            )
+        )
+    return findings
+
+
 def problems(findings: list[Finding]) -> list[Finding]:
-    """Captions and a stale AI draft are warnings. The catalog can still match the files."""
-    return [item for item in findings if item.kind not in ("captions", "describe")]
+    """Captions, source hashes, and a stale AI draft are warnings. The catalog can still match the files."""
+    return [item for item in findings if item.kind not in ("captions", "describe", "sources")]
 
 
 def check_summary_lines(folder: Folder, findings: list[Finding]) -> list[str]:

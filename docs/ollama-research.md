@@ -8,6 +8,10 @@ We experimented with a second, local large language model (LLM) pass over the ca
 
 The experiment worked. Ollama can correct genuine transcription errors, especially technical terms that are difficult for Whisper. But the improvement is modest relative to the cost and complexity of running an LLM over every caption of every video. Much of what we wanted the LLM to do can instead be accomplished by improving Whisper's vocabulary, maintaining a course-specific replacement file, and using deterministic caption segmentation.
 
+The final DJ4E experiment makes the trade-off particularly clear. Across 97 matching videos, the two local pipelines agree on 98.31% of normalized word tokens. Agreement with the same Kaltura captions is 94.53% with Ollama and 94.50% without Ollama. The final run took 1 hour 51 minutes 55 seconds, compared with approximately 13 hours for the earlier run, and applied deterministic replacements to 364 caption lines.
+
+Perhaps the most interesting result is that the expensive Ollama experiments helped us **develop better replacements**. The final Whisper-only run benefited from the accumulated knowledge of the earlier experiments. The AI's work was not wasted; its value can persist in the course configuration even when the model is no longer run on each video. This is a knowledge-transfer hypothesis supported by our engineering workflow, not an isolated measurement of how much each Ollama-suggested rule contributed.
+
 Our conclusion is not that Ollama is useless. It is that **Ollama is more valuable as an optional refinement and a source of ideas for improving the caption pipeline than as a mandatory step in the production path.** We should retain the feature in Tsugi Media, but not normally configure it for an entire course.
 
 ## 1. What we set out to investigate
@@ -115,6 +119,71 @@ For ambiguous cases, the prompt instructs Ollama to make a change only when the 
 
 The important result is not that we established that Whisper plus Ollama beats Rev. We did not establish that. Rather, our local captions were in the same general ballpark as the external captions, and much of the remaining opportunity for improvement was concentrated in course-specific terms.
 
+#### Final DJ4E full-course run: disabling Ollama
+
+After examining the long Ollama run, we updated the course vocabulary, replacements, and optional cleanup prompt and improved the deterministic replacement and segmentation machinery. We then deliberately disabled Ollama and ran `tv captions --force --apply` on the same course. The resulting captions were committed as `568f0d8` (“A whisper only run”) on December 26, 2026.
+
+The command log confirms the same Whisper medium model, 196 loaded replacement rules, 25 vocabulary terms included in the Whisper prompt (342 omitted for length), and a target of 72 characters per caption with 36-character lines.
+
+**Processing cost**
+
+| Measure | Final run |
+|---|---:|
+| Videos transcribed | 97 |
+| Total video duration | 19h 48m 57s |
+| Whisper and associated per-video processing | 1h 34m 29s |
+| AI metadata generation (llama.cpp) | 17m 23s |
+| Total reported runtime | 1h 51m 55s |
+| Video duration / reported Whisper processing time | 12.58× |
+| Caption lines patched by replacements | 364 |
+| Videos with at least one patched caption | 50 of 97 |
+
+The earlier full-course Ollama run took approximately 13 hours, according to the developer's contemporaneous account. The new end-to-end run took less than two hours, a roughly sevenfold speedup (about 86% less elapsed processing time). The previous runtime is approximate; it is not a separately instrumented Ollama-only timing. The new run still included a distinct llama.cpp metadata generation phase for titles and tags; that is not Ollama caption cleanup.
+
+**Transcript results**
+
+We compared the same 97 matching videos at `dba1170` (earlier run with Ollama enabled where applicable) and `568f0d8` (new run without Ollama). Both were compared with the same Kaltura SRTs, now stored in `caption-sources/kaltura/`. Caption boundaries, punctuation, and case were ignored by the token comparison.
+
+| Comparison | Normalized tokens A | Normalized tokens B | Matched tokens | Symmetric token agreement |
+|---|---:|---:|---:|---:|
+| Earlier run vs. Kaltura | 200,765 | 193,057 | 186,147 | 94.53% |
+| New run vs. Kaltura | 200,214 | 193,057 | 185,819 | 94.50% |
+| Earlier run vs. new run | 200,765 | 200,214 | 197,102 | 98.31% |
+
+The difference in agreement with Kaltura is only about 0.035 percentage points. This is the strongest evidence in our experiments that the improved non-Ollama workflow is a practical production alternative. It is not proof that the two pipelines have identical accuracy or that Ollama itself had no effect.
+
+Many of the remaining differences concern contractions, such as “going to” versus “gonna.” Some are genuine technical-term candidates: the direct comparison aligned “owner list view” with “ownerlistview” 16 times and “make migrations” with “makemigrations” 12 times. It also aligned “polls” with “poles” 12 times, illustrating that the new run can still introduce or retain errors and that not all changes are improvements. These candidates require contextual review rather than unconditional substitutions.
+
+**Caption presentation**
+
+| Measure | Earlier run | New run | Kaltura |
+|---|---:|---:|---:|
+| Captions | 23,811 | 22,919 | 26,860 |
+| Mean duration | 2.96 s | 3.08 s | 2.60 s |
+| Shorter than one second | 1,863 | 1,261 | 69 |
+| Shorter than half a second | 596 | 498 | 1 |
+| Zero or nonpositive duration | 7 | 0 | 0 |
+| More than two lines | 141 | 0 | 0 |
+| Longer than seven seconds | 423 | 416 | 150 |
+| Captions exceeding 72 characters | 148 | 5 | 0 |
+
+The new run is structurally better than the earlier run, although there are still short captions and a few line-length exceptions to fix. These improvements should be attributed to changes in the deterministic segmentation pipeline, not simply to disabling Ollama.
+
+**Where the replacements helped**
+
+The log shows that the rules were selectively useful rather than applied uniformly to every lecture:
+
+| Video or group | Patched caption lines |
+|---|---:|
+| Mini Django | 19 |
+| PythonAnywhere installation | 37 |
+| AutoGrader | 12 |
+| Installation errors | 13 |
+| Django models walkthrough | 40 |
+| HTML and CSS lectures combined | 0 |
+
+Fifty videos had at least one patch; 47 had none. A patch is a changed caption line/cue, not necessarily a distinct substitution or an independently verified correction. The observed concentration of patches in technical demonstrations is consistent with the intended role of the rules.
+
 ### CA4E — Computer Architecture for Everybody
 
 CA4E provided a separate test of how much quality we could improve without rerunning Whisper or asking an LLM to process the lecture again.
@@ -150,6 +219,23 @@ When the local LLM corrects the same technical word or phrase repeatedly, we do 
 The replacement file becomes a small, auditable body of knowledge about the course. We can use Git to review every rule, remove unsafe substitutions, and apply new corrections to existing captions without retranscribing the audio.
 
 Vocabulary works in a similar way but earlier in the pipeline: it gives Whisper a better chance of recognizing the correct term in the first place.
+
+### The most interesting outcome: using Ollama to learn the rules
+
+The final comparison should not be read as a reason we should never have run Ollama. In fact, the earlier runs were part of the process of improving the replacement file. If we had simply switched off Ollama at the beginning, we would not necessarily have had the same configuration that performed so well in the final experiment.
+
+We can treat Ollama as an exploratory editor: generate alternatives to the Whisper captions, inspect the diffs, identify recurring recognition mistakes, and turn the safe, context-specific patterns into deterministic replacements. An external caption source such as Kaltura and a periodic review with ChatGPT can help validate and expand those candidates. Ambiguous or genuinely contextual changes need not become global rules.
+
+A useful distinction is between two kinds of AI work:
+
+- **Per-video inference:** Ask an LLM to solve the same transcription problem every time it occurs, paying the runtime cost for each video.
+- **Course-level learning:** Use AI and human review occasionally to discover recurring errors, then store the accepted corrections as vocabulary and replacement rules that are cheap to apply on every subsequent run.
+
+The second approach amortizes the cost of the AI experiments across an entire course and future semesters. The replacement file is a durable record of what we have learned. It can also improve captions from other sources, including imported Kaltura/Rev captions, with suitable contextual safeguards.
+
+This is not fine-tuning a neural model. It is transferring useful observations from a model-assisted research process into explicit, testable domain knowledge. It is often easier to debug, review, version, and share than another layer of generative inference.
+
+The final experiment is especially interesting because the no-Ollama pipeline was not our original baseline. It inherited improvements made during the Ollama research. Its 98.31% agreement with the earlier captions and almost unchanged agreement with Kaltura are compatible with the idea that much of the practical value of the LLM can be retained in the configuration. However, we did not track the provenance and effectiveness of every replacement, so we cannot assign a causal percentage of the improvement to Ollama-generated suggestions.
 
 ### A textual LLM does not have access to the original audio
 
@@ -202,7 +288,7 @@ For instructors without Kaltura or Rev access, the local Whisper pipeline remain
 
 For Dr. Chuck's University of Michigan courses, there is an unusual historical advantage: eligible videos can receive human Rev captions through Kaltura under the university's accommodation arrangements. When that service is available, it makes sense to use those captions as the preferred source after they return, then apply our own carefully chosen technical replacements. The economics of that decision will not necessarily be the same for other Tsugi Media users.
 
-For DJ4E, the plan is to keep Whisper transcription available and omit the Ollama configuration for normal production runs, while using the high-quality Kaltura/Rev captions where available. For newly recorded PY4E material, the workflow can be incremental: generate Whisper captions each week, examine errors, update vocabulary and replacements, optionally experiment with Ollama, and compare with later Kaltura/Rev captions.
+For DJ4E, the final experiment confirms that we can keep Whisper transcription available and omit the Ollama configuration for normal production runs, while using the high-quality Kaltura/Rev captions where available. For newly recorded PY4E material, the workflow can be incremental: generate Whisper captions each week, examine errors, update vocabulary and replacements, optionally experiment with Ollama, and compare with later Kaltura/Rev captions.
 
 We will also continue to use ChatGPT or another capable assistant periodically to inspect caption diffs and suggest improved vocabulary, replacement rules, and cleanup prompts. This shifts much of the AI effort from processing every video to improving the reusable configuration for the entire course.
 
@@ -226,11 +312,13 @@ Kaltura is a delivery platform; its tracks may come from automatic or human capt
 
 The Git comparisons include changes in Whisper input configuration and other caption processing, so they cannot isolate the exact marginal accuracy gain of Ollama. We have not established a numerical percentage of Ollama corrections that could be replaced by rules, nor that the local pipeline beats human Rev captions on accuracy. The observed recurrence of technical errors and the cost of local cleanup support our operational decision, rather than a universal statistical claim.
 
-A future controlled experiment could freeze one set of Whisper captions, apply the same deterministic replacements to two copies, enable Ollama in only one branch, and manually verify the changed words against the audio. This would measure the genuine incremental corrections, introduced errors, and runtime of the Ollama pass.
+A future controlled experiment could freeze one set of Whisper captions, apply the same deterministic replacements to two copies, enable Ollama in only one branch, and manually verify the changed words against the audio. This would measure the genuine incremental corrections, introduced errors, and runtime of the Ollama pass. To test the knowledge-transfer hypothesis separately, we could also compare the original replacement file with the learned replacement file on a held-out set of videos, keeping the raw Whisper output fixed and manually verifying the changes. This would help quantify the lasting value of model-assisted rule development.
 
 ## 8. Conclusion
 
 The Ollama experiment was worth doing. It established that local AI can provide useful contextual editing of technical captions, and it helped us discover corrections that we can capture in reusable vocabulary and replacement files.
+
+The final DJ4E run reinforces this conclusion: less than two hours instead of approximately thirteen, with just 0.035 percentage points difference in normalized agreement with Kaltura. The interesting result is not merely that we can stop running Ollama routinely, but that we may be able to retain much of the value of the earlier AI work in the replacement rules we developed.
 
 However, the bulk of our captioning effort is better spent on accurate initial transcription, a well-maintained set of course-specific substitutions, faithful handling of technical identifiers, deterministic segmentation, and validation.
 
@@ -241,7 +329,8 @@ We should be proud that a local, open-source-oriented captioning pipeline is in 
 ## Research records
 
 - `https://github.com/csev/pg4e-media` — commits `3009a22` and `c88aa66`; PG4E vocabulary, replacement, and prompt iterations.
-- `https://github.com/csev/dj4e-media` — commit `dba1170`; extended Whisper/Ollama run and matching Kaltura tracks.
+- `https://github.com/csev/dj4e-media` — commits `dba1170` and `568f0d8`; extended Whisper/Ollama run, final Whisper-only run, and matching Kaltura tracks.
+- DJ4E final command log, December 26, 2026: `tv captions --force --apply`, 97 videos, 196 rules, reported total 1:51:55.
 - `https://github.com/csev/ca4e-media` — commits `3773d51` and `d5319fa`; deterministic segmentation test.
 - PY4E local caption-processing experiments and development logs, December 24, 2026.
 - Course configuration files: `whisper/<course>-whisper-vocabulary.txt`, `whisper/<course>-captions-replacements.txt`, and `whisper/<course>-caption-prompt.txt`.

@@ -69,6 +69,7 @@ ITEM_META_FIELDS = (
     "container_creation",
     "caption_at",
     "caption_by",
+    "caption_source_sha256",
     "ai_caption_sha256",
     "size",
     "duration",
@@ -83,6 +84,7 @@ COMPUTED_ENTRY_FIELDS = (
     "duration_text",
     "sha256",
     "caption_media_size",
+    "caption_source_sha256",
     "ai_caption_sha256",
 )
 LONG_COLLECTION_FIELDS = (

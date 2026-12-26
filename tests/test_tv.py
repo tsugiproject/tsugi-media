@@ -19,7 +19,6 @@ from tvutil.captions import (
     video_seconds,
     load_rules,
     note_caption,
-    plan as caption_plan,
     print_replacement_count,
     replace_written,
     replacement_files_line,
@@ -54,6 +53,7 @@ from tvutil.describe import (
     parse_draft,
     plan as describe_plan,
 )
+from tvutil.sources import whisper_plan
 from tvutil.yamlio import dumps, loads
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -399,6 +399,10 @@ class FolderTests(unittest.TestCase):
             captions = folder / "captions"
             captions.mkdir()
             (captions / "clip.vtt").write_text(MINI_VTT, encoding="utf-8")
+            whisper = folder / "caption-sources" / "whisper"
+            whisper.mkdir(parents=True)
+            (whisper / "clip.vtt").write_text(MINI_VTT, encoding="utf-8")
+            (whisper / "clip.srt").write_text(MINI_SRT, encoding="utf-8")
             (folder / "media.yaml").write_text(
                 "entries:\n"
                 "  clip.m4v:\n"
@@ -410,15 +414,26 @@ class FolderTests(unittest.TestCase):
                 encoding="utf-8",
             )
             opened = open_folder(folder)
-            self.assertEqual(caption_plan(opened, only=[], force=False), [("clip.m4v", "have captions/clip.vtt")])
+            self.assertEqual(
+                whisper_plan(opened, only=[], force=False),
+                [("clip.m4v", "adopt hash caption-sources/whisper/clip.vtt")],
+            )
+            opened.entries["clip.m4v"]["whisper_caption_sha256"] = file_sha256(whisper / "clip.srt")
+            self.assertEqual(
+                whisper_plan(opened, only=[], force=False),
+                [("clip.m4v", "have caption-sources/whisper/clip.vtt")],
+            )
             findings = [item for item in check_folder(opened, hashes=False) if item.kind != "media"]
             self.assertEqual(problems(findings), [])
             self.assertEqual(findings, [])
 
             clip.write_bytes(b"not a video!")
             opened.entries["clip.m4v"]["size"] = clip.stat().st_size
-            stale = caption_plan(opened, only=[], force=False)
-            self.assertEqual(stale, [("clip.m4v", "transcribe -> captions/clip.vtt  size 11 -> 12")])
+            stale = whisper_plan(opened, only=[], force=False)
+            self.assertEqual(
+                stale,
+                [("clip.m4v", "transcribe -> caption-sources/whisper/clip.vtt  size 11 -> 12")],
+            )
             noted = [item for item in check_folder(opened, hashes=False) if item.kind != "media"]
             self.assertEqual(problems(noted), [])
             self.assertEqual(len(noted), 1)
@@ -428,9 +443,12 @@ class FolderTests(unittest.TestCase):
 
             fresh = open_folder(folder)
             fresh.entries["clip.m4v"].pop("caption_media_size")
+            fresh.entries["clip.m4v"]["whisper_caption_sha256"] = file_sha256(
+                folder / "caption-sources" / "whisper" / "clip.srt"
+            )
             self.assertEqual(
-                caption_plan(fresh, only=[], force=False),
-                [("clip.m4v", "have captions/clip.vtt")],
+                whisper_plan(fresh, only=[], force=False),
+                [("clip.m4v", "have caption-sources/whisper/clip.vtt")],
             )
             self.assertTrue(note_caption(fresh, "clip.m4v", by="whisper"))
             entry = fresh.entries["clip.m4v"]
@@ -440,6 +458,9 @@ class FolderTests(unittest.TestCase):
             text = dumps([], fresh.doc)
             self.assertLess(text.index("caption_media_size"), text.index("caption_at"))
             self.assertLess(text.index("caption_at"), text.index("caption_by"))
+            fresh.entries["clip.m4v"]["caption_source_sha256"] = "abc"
+            text = dumps([], fresh.doc)
+            self.assertLess(text.index("caption_by"), text.index("caption_source_sha256"))
             self.assertLess(text.index("size:"), text.index("caption_media_size"))
 
     def test_replacements_leave_timestamps_alone(self) -> None:
@@ -956,6 +977,65 @@ class CliTests(unittest.TestCase):
             self.assertIn("Run tv meta --all, then tv meta --all --apply.", hashed.stdout)
             self.assertNotIn("tv meta, then tv meta --apply.", hashed.stdout)
 
+    def test_describe_drafts_only_new_captions_unless_forced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "clip.m4v").write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            transcript = captions / "clip.txt"
+            transcript.write_text("hello\n", encoding="utf-8")
+            yaml_path = folder / "media.yaml"
+            yaml_path.write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    title: Clip\n"
+                "    title_ai: Clip draft\n"
+                "    tags: python\n"
+                "    size: 11\n"
+                "    description: |\n"
+                "      Kept.\n"
+                "    description_ai: |\n"
+                "      Draft.\n",
+                encoding="utf-8",
+            )
+            dry = subprocess.run([str(TV), "describe", str(folder)], capture_output=True, text=True)
+            self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+            self.assertIn("adopt hash  clip.m4v", dry.stdout)
+            self.assertIn("Dry run. Pass --apply to draft AI title, description, and tags from captions/.", dry.stdout)
+            self.assertNotIn("ai_caption_sha256:", yaml_path.read_text(encoding="utf-8"))
+
+            applied = subprocess.run(
+                [str(TV), "describe", "--apply", str(folder)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertIn("adopt  clip.m4v  ai_caption_sha256", applied.stdout)
+            self.assertIn("Wrote ", applied.stdout)
+            digest = file_sha256(transcript)
+            self.assertIn(f"ai_caption_sha256: {digest}", yaml_path.read_text(encoding="utf-8"))
+            self.assertIn("title_ai: Clip draft", yaml_path.read_text(encoding="utf-8"))
+
+            again = subprocess.run([str(TV), "describe", str(folder)], capture_output=True, text=True)
+            self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+            self.assertIn("have drafts  clip.m4v", again.stdout)
+            self.assertIn("Nothing to draft.", again.stdout)
+
+            transcript.write_text("hello again\n", encoding="utf-8")
+            changed = subprocess.run([str(TV), "describe", str(folder)], capture_output=True, text=True)
+            self.assertEqual(changed.returncode, 0, changed.stdout + changed.stderr)
+            self.assertIn("draft from captions/clip.txt  caption hash changed  clip.m4v", changed.stdout)
+
+            forced = subprocess.run(
+                [str(TV), "describe", "--force", str(folder)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+            self.assertIn("draft from captions/clip.txt  clip.m4v", forced.stdout)
+
     def test_captions_apply_adopts_a_caption_hash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -978,11 +1058,11 @@ class CliTests(unittest.TestCase):
                 "      Draft.\n",
                 encoding="utf-8",
             )
-            dry = subprocess.run([str(TV), "captions", str(folder)], capture_output=True, text=True)
+            dry = subprocess.run([str(TV), "all", str(folder)], capture_output=True, text=True)
             self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
             self.assertIn("adopt hash  clip.m4v", dry.stdout)
             applied = subprocess.run(
-                [str(TV), "captions", "--apply", str(folder)],
+                [str(TV), "all", "--apply", str(folder)],
                 capture_output=True,
                 text=True,
             )
@@ -992,7 +1072,7 @@ class CliTests(unittest.TestCase):
             text = yaml_path.read_text(encoding="utf-8")
             self.assertIn("ai_caption_sha256:", text)
             self.assertIn("title_ai: Clip draft", text)
-            again = subprocess.run([str(TV), "captions", str(folder)], capture_output=True, text=True)
+            again = subprocess.run([str(TV), "all", str(folder)], capture_output=True, text=True)
             self.assertIn("have drafts  clip.m4v", again.stdout)
 
     def test_all_dry_run_does_not_write(self) -> None:
@@ -1002,8 +1082,11 @@ class CliTests(unittest.TestCase):
             result = subprocess.run([str(TV), "all", str(folder)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("add   clip.m4v", result.stdout)
-            self.assertIn("transcribe -> captions/clip.vtt  clip.m4v", result.stdout)
-            self.assertIn("Dry run. Pass --apply to write media.yaml, transcribe, and draft titles.", result.stdout)
+            self.assertIn("transcribe -> caption-sources/whisper/clip.vtt  clip.m4v", result.stdout)
+            self.assertIn(
+                "Dry run. Pass --apply to write media.yaml, generate captions, adopt, and draft titles.",
+                result.stdout,
+            )
             self.assertFalse((folder / "media.yaml").exists())
 
     def test_all_apply_writes_a_new_entry(self) -> None:
@@ -1072,6 +1155,55 @@ class CliTests(unittest.TestCase):
             self.assertIn("already has media.env", again.stderr)
             help_text = subprocess.run([str(TV), "help"], capture_output=True, text=True)
             self.assertIn("new", help_text.stdout)
+
+    def test_passes_stop_and_explain_missing_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "clip.m4v").write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.txt").write_text("hello\n", encoding="utf-8")
+            (folder / "media.yaml").write_text(
+                "entries:\n  clip.m4v:\n    title: Clip\n    size: 11\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["WHISPER"] = "/no/such/whisper-cli"
+            whisper_run = subprocess.run(
+                [str(TV), "captions", "whisper", str(folder)],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(whisper_run.returncode, 1, whisper_run.stdout + whisper_run.stderr)
+            self.assertIn("/no/such/whisper-cli is not on PATH", whisper_run.stderr)
+
+            whisper = folder / "caption-sources" / "whisper"
+            whisper.mkdir(parents=True)
+            (whisper / "clip.srt").write_text(MINI_SRT, encoding="utf-8")
+            (whisper / "clip.vtt").write_text(MINI_VTT, encoding="utf-8")
+            env = os.environ.copy()
+            env["OLLAMA_MODEL"] = ""
+            env["OLLAMA_URL"] = ""
+            ollama = subprocess.run(
+                [str(TV), "captions", "ollama", str(folder)],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(ollama.returncode, 1, ollama.stdout + ollama.stderr)
+            self.assertIn("OLLAMA_MODEL is unset", ollama.stderr)
+
+            env = os.environ.copy()
+            env["LLAMA"] = "/no/such/llama-cli"
+            describe = subprocess.run(
+                [str(TV), "describe", str(folder)],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(describe.returncode, 1, describe.stdout + describe.stderr)
+            self.assertIn("/no/such/llama-cli is not on PATH", describe.stderr)
 
     def test_check_real_folder(self) -> None:
         result = subprocess.run([str(TV), "check", str(SAMPLE.parent)], capture_output=True, text=True)

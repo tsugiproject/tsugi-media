@@ -1,9 +1,8 @@
-"""Transcribe a folder into captions/ paths Tsugi Video already understands.
+"""Whisper, replacement rules, and caption file helpers.
 
-lesson/clip.m4v is written to captions/lesson/clip.vtt. A video that already
-has that file is left alone, unless caption_media_size is set and the media
-file is no longer that size. Tsugi Video publishes the file and does not run
-Whisper again.
+Collection generation writes caption-sources/. Adoption publishes
+captions/lesson/clip.vtt for Tsugi Video. whisper-one still writes captions
+beside a single media file.
 """
 
 from __future__ import annotations
@@ -80,7 +79,8 @@ def whisper_bin() -> str:
     """The whisper-cli binary, or WHISPER when that is set."""
     whisper = shutil.which(os.environ.get("WHISPER") or "whisper-cli")
     if whisper is None:
-        raise SystemExit("whisper-cli is not on PATH. Install whisper-cpp, or set WHISPER.")
+        wanted = os.environ.get("WHISPER") or "whisper-cli"
+        raise SystemExit(f"{wanted} is not on PATH. Install whisper-cpp, or set WHISPER in media.env.")
     return whisper
 
 
@@ -92,7 +92,10 @@ def whisper_model() -> Path:
         or (Path.home() / "models" / "ggml-medium.bin")
     ).expanduser()
     if not model.is_file():
-        raise SystemExit(f"Whisper model not found: {model}")
+        raise SystemExit(
+            f"Whisper model not found: {model}. Set WHISPER_MODEL or MODEL in media.env, "
+            "or put ggml-medium.bin in ~/models."
+        )
     return model
 
 
@@ -130,7 +133,7 @@ def whisper_cmd(
 
 def require_ffmpeg() -> None:
     if shutil.which("ffmpeg") is None:
-        raise SystemExit("ffmpeg is not on PATH.")
+        raise SystemExit("ffmpeg is not on PATH. Install ffmpeg before this pass.")
 
 
 def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bool]:
@@ -208,7 +211,9 @@ def note_caption(folder: Folder, rel: str, *, by: str) -> bool:
     """Record who captioned this video, when, and how big the media file was.
 
     Returns false when the video is not an entry in media.yaml. The caption
-    files are still written; there is just nowhere to store the three fields.
+    files are still written; there is just nowhere to store the provenance.
+    Adopt also stores ``caption_source_sha256`` for the source file that was
+    published.
     """
     if rel not in folder.entries:
         return False
@@ -419,13 +424,15 @@ def caption_elapsed_line(
     whisper_s: float,
     ollama_s: float,
     video_s: int | None = None,
+    *,
+    include_ollama: bool = True,
 ) -> str:
     """Video length, Whisper time, plus Ollama and file times when cleanup is configured."""
     parts: list[str] = []
     if video_s is not None:
         parts.append(f"video {title_clock(video_s)}")
     parts.append(f"whisper {format_elapsed(whisper_s)}")
-    if ollama_settings() is not None:
+    if include_ollama and ollama_settings() is not None:
         parts.append(f"ollama {format_elapsed(ollama_s)}")
         parts.append(f"file {format_elapsed(whisper_s + ollama_s)}")
     return "  ".join(parts)
@@ -540,10 +547,15 @@ def transcribe_to(
     rules: list[tuple[str, str]],
     *,
     live: bool = False,
+    replace: bool = True,
+    run_cleanup: bool = True,
 ) -> tuple[float, float]:
     """Extract audio, run Whisper, and write dest_stem.vtt/.srt/.txt.
 
     When live is true, whisper-cli prints each segment as it is decoded.
+    ``replace`` applies the shared replacement rules. ``run_cleanup`` runs
+    optional Ollama cleanup and the post-cleanup replacement pass.
+    Collection Whisper writes leave both off and segment the raw source.
     Returns ``(whisper_seconds, ollama_seconds)``.
     """
     dest_vtt = dest_stem.with_suffix(".vtt")
@@ -582,19 +594,26 @@ def transcribe_to(
             text = src.read_text(encoding="utf-8")
             if suffix == ".srt":
                 original_srt = text
-            dest_stem.with_suffix(suffix).write_text(apply_rules(text, rules, suffix), encoding="utf-8")
-        sync_txt_from_srt(dest_stem)
+            written = apply_rules(text, rules, suffix) if replace else text
+            dest_stem.with_suffix(suffix).write_text(written, encoding="utf-8")
+        if replace:
+            sync_txt_from_srt(dest_stem)
         if not dest_vtt.is_file() or dest_vtt.stat().st_size == 0:
             raise SystemExit("caption file is empty")
-        replaced_srt = dest_stem.with_suffix(".srt")
-        after_srt = replaced_srt.read_text(encoding="utf-8") if replaced_srt.is_file() else ""
-        cleanup = ollama_settings() is not None
-        print_replacement_count(
-            srt_cues_changed(original_srt, after_srt),
-            "before cleanup" if cleanup else None,
-        )
+        if replace:
+            replaced_srt = dest_stem.with_suffix(".srt")
+            after_srt = replaced_srt.read_text(encoding="utf-8") if replaced_srt.is_file() else ""
+            cleanup = run_cleanup and ollama_settings() is not None
+            print_replacement_count(
+                srt_cues_changed(original_srt, after_srt),
+                "before cleanup" if cleanup else None,
+            )
     whisper_s = time.monotonic() - whisper_started
-    ollama_s = finish_written(dest_stem, rules)
+    if run_cleanup:
+        ollama_s = finish_written(dest_stem, rules)
+    else:
+        segment_written(dest_stem)
+        ollama_s = 0.0
     return whisper_s, ollama_s
 
 
