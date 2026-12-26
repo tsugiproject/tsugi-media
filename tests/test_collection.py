@@ -766,7 +766,7 @@ class BootstrapTests(unittest.TestCase):
             env = (root / "media.env").read_text(encoding="utf-8")
             self.assertIn(f"export MEDIA_ROOT={root}", env)
             self.assertIn(f"export TSUGI_MEDIA={tsugi_media_root()}", env)
-            self.assertIn('export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"', env)
+            self.assertIn('export LLAMA_CPP_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"', env)
             self.assertIn("export OLLAMA_URL=http://localhost:11434", env)
             self.assertIn("export OLLAMA_MODEL=qwen3-coder:30b", env)
             self.assertIn('# export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"', env)

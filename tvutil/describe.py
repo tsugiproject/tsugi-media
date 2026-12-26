@@ -485,7 +485,7 @@ def find_llama() -> str:
 
 
 def resolve_model(given: str | None) -> Path:
-    raw = (given or os.environ.get("LLAMA_MODEL") or "").strip()
+    raw = (given or os.environ.get("LLAMA_CPP_MODEL") or "").strip()
     if raw:
         path = Path(raw).expanduser()
         if not path.is_file():
@@ -496,9 +496,9 @@ def resolve_model(given: str | None) -> Path:
     if len(found) == 1:
         return found[0]
     if not found:
-        raise SystemExit("No GGUF model. Put one in ~/models or set LLAMA_MODEL.")
+        raise SystemExit("No GGUF model. Put one in ~/models or set LLAMA_CPP_MODEL.")
     names = ", ".join(path.name for path in found)
-    raise SystemExit(f"Several GGUF models in ~/models ({names}). Set LLAMA_MODEL.")
+    raise SystemExit(f"Several GGUF models in ~/models ({names}). Set LLAMA_CPP_MODEL.")
 
 
 def llama_argv(binary: str, model: Path, prompt_file: Path) -> list[str]:

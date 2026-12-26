@@ -1,8 +1,7 @@
 """Deterministic caption line wrapping.
 
-After Whisper, replacements, and optional LLM cleanup, SRT and VTT cues are
-rewrapped for readability. Only whitespace changes. Words, punctuation,
-timestamps, cue numbers, and cue boundaries stay as they are.
+Wraps one caption at word boundaries. The segmentation pass in
+tvutil.segment uses this after Whisper, replacements, and optional cleanup.
 """
 
 from __future__ import annotations

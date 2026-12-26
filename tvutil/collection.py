@@ -416,7 +416,7 @@ def media_env_template(root: Path) -> str:
         "\n"
         f"export MEDIA_ROOT={_quote_env(media_root)}\n"
         f"export TSUGI_MEDIA={_quote_env(checkout)}\n"
-        'export LLAMA_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"\n'
+        'export LLAMA_CPP_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"\n'
         "export OLLAMA_URL=http://localhost:11434\n"
         "export OLLAMA_MODEL=qwen3-coder:30b\n"
         '# export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"\n'
@@ -1405,18 +1405,18 @@ def _mark_archived(collection: Collection, rel: str, day: str, dest_video: Path,
 
 
 def _apply_llama_model(collection: Collection) -> None:
-    if os.environ.get("LLAMA_MODEL"):
+    if os.environ.get("LLAMA_CPP_MODEL"):
         return
     for line in media_env_text(collection).splitlines():
         text = line.strip()
         if text.startswith("export "):
             text = text[7:].strip()
-        if not text.startswith("LLAMA_MODEL="):
+        if not text.startswith("LLAMA_CPP_MODEL="):
             continue
         value = text.split("=", 1)[1].strip().strip('"').strip("'")
         value = os.path.expandvars(value)
         if value:
-            os.environ["LLAMA_MODEL"] = value
+            os.environ["LLAMA_CPP_MODEL"] = value
         return
 
 

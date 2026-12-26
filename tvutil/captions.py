@@ -19,7 +19,8 @@ from pathlib import Path
 
 from tvutil.catalog import Folder, as_int, caption_rel, entry_map, format_elapsed, text_of, videos_in
 from tvutil.cleanup import cleanup_written, parse_srt, parse_vtt, reconstruct_srt
-from tvutil.wrap import caption_line_width, wrap_written
+from tvutil.segment import segment_written
+from tvutil.wrap import caption_line_width
 
 CROSS_CUE_GAP = 1.0
 _CUE_TIME = re.compile(
@@ -382,7 +383,7 @@ def reapply_replacements(folder: Folder, *, apply: bool, only: list[str] | None 
     """Re-run the collection replacement rules on captions already in captions/.
 
     Dry run by default. Does not transcribe, clean with Ollama, or change
-    caption_by. After a write, SRT and VTT lines are wrapped again.
+    caption_by. After a write, captions are segmented again.
     """
     rules_paths = find_replacement_sidecars(folder)
     rules = load_rules(rules_paths)
@@ -423,7 +424,7 @@ def reapply_replacements(folder: Folder, *, apply: bool, only: list[str] | None 
         print(f"{'replace' if apply else 'would replace'}  {rel}  {count} caption {noun}")
         if apply:
             replace_written(dest_stem, rules)
-            wrap_written(dest_stem)
+            segment_written(dest_stem)
         patched += 1
 
     print(
@@ -520,7 +521,7 @@ def transcribe_to(
     whisper_s = time.monotonic() - whisper_started
     ollama_s = cleanup_written(dest_stem)
     print_replacement_count(replace_written(dest_stem, rules), "after cleanup")
-    wrap_written(dest_stem)
+    segment_written(dest_stem)
     return whisper_s, ollama_s
 
 

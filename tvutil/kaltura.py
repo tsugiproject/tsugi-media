@@ -36,7 +36,7 @@ from tvutil.captions import (
 )
 from tvutil.catalog import Folder, as_int, caption_rel, entry_map, text_of, videos_in
 from tvutil.cleanup import parse_srt, parse_vtt
-from tvutil.wrap import wrap_written
+from tvutil.segment import segment_written
 from tvutil.yamlio import YamlError
 
 DEFAULT_SERVICE = "https://www.kaltura.com"
@@ -600,7 +600,7 @@ def _adopt_caption(
     dest_stem.with_suffix(".vtt").write_text(_vtt_from_cues(cues, texts), encoding="utf-8")
     dest_stem.with_suffix(".txt").write_text("\n".join(texts) + "\n", encoding="utf-8")
     print_replacement_count(srt_cues_changed(srt, replaced), "from Kaltura")
-    wrap_written(dest_stem)
+    segment_written(dest_stem)
     print(f"adopt  {caption_rel(rel)}  {source}")
 
 

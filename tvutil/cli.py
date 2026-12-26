@@ -86,6 +86,14 @@ def build_parser() -> argparse.ArgumentParser:
     replace.add_argument("--apply", action="store_true", help="Rewrite captions/. The default lists the files that would change.")
     replace.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
 
+    segment = sub.add_parser(
+        "segment",
+        help="Repair caption segmentation in the current captions/",
+    )
+    _folder_arg(segment)
+    segment.add_argument("--apply", action="store_true", help="Rewrite captions/. The default lists the files that would change.")
+    segment.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
+
     captions = sub.add_parser(
         "captions",
         help="Transcribe into captions/, then draft AI title, description, and tags",
@@ -94,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     captions.add_argument("--apply", action="store_true", help="Run Whisper, record caption_media_size, caption_at, and caption_by, then draft AI text. The default lists what it would do.")
     captions.add_argument("--force", action="store_true", help="Replace captions that already exist, and draft the AI fields again.")
     captions.add_argument("--only", action="append", default=[], metavar="PATH", help="Only this video. Repeatable.")
-    captions.add_argument("--model", default=None, help="GGUF model file for the AI draft (default: $LLAMA_MODEL, or the only .gguf in ~/models).")
+    captions.add_argument("--model", default=None, help="GGUF model file for the AI draft (default: $LLAMA_CPP_MODEL, or the only .gguf in ~/models).")
 
     every = sub.add_parser("all", help="Run init, meta, and captions")
     _folder_arg(every)
@@ -219,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
         return _kaltura_upload(folder, apply=args.apply)
     if args.cmd == "replace":
         return _replace(folder, apply=args.apply, only=args.only)
+    if args.cmd == "segment":
+        return _segment(folder, apply=args.apply, only=args.only)
     if args.cmd == "captions":
         return _captions(
             folder,
@@ -380,6 +390,19 @@ def _replace(folder, *, apply: bool, only: list[str]) -> int:
         return 1
     try:
         return reapply_replacements(folder, apply=apply, only=only)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _segment(folder, *, apply: bool, only: list[str]) -> int:
+    from tvutil.segment import resegment_captions
+
+    if not folder.exists:
+        print("No media.yaml here. Run tv init --apply first.", file=sys.stderr)
+        return 1
+    try:
+        return resegment_captions(folder, apply=apply, only=only)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
