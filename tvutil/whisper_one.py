@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from tvutil.captions import (
+    caption_elapsed_line,
     caption_settings_line,
     find_replacement_sidecars,
     find_sidecar,
@@ -24,7 +25,6 @@ from tvutil.captions import (
     whisper_bin,
     whisper_model,
 )
-from tvutil.catalog import format_elapsed
 from tvutil.catalog import Folder, open_folder, text_of
 from tvutil.yamlio import YamlError
 
@@ -98,12 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         live=True,
     )
     print()
-    print(
-        "time  "
-        f"whisper {format_elapsed(whisper_s)}  "
-        f"ollama {format_elapsed(ollama_s)}  "
-        f"file {format_elapsed(whisper_s + ollama_s)}"
-    )
+    print("time  " + caption_elapsed_line(whisper_s, ollama_s))
     print("Done:")
     for suffix in (".txt", ".srt", ".vtt"):
         print(f"  {dest_stem.with_suffix(suffix)}")

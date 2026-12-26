@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +14,8 @@ from datetime import date
 
 from tvutil.captions import (
     apply_rules,
+    caption_elapsed_line,
+    finish_written,
     load_rules,
     note_caption,
     plan as caption_plan,
@@ -530,6 +533,50 @@ class FolderTests(unittest.TestCase):
                 "replacements: 0 caption lines patched (before cleanup)\n"
                 "replacements: 1 caption line patched (after cleanup)\n",
             )
+            buf = StringIO()
+            with patch("sys.stdout", buf):
+                print_replacement_count(0)
+            self.assertEqual(buf.getvalue(), "replacements: 0 caption lines patched\n")
+
+    def test_caption_elapsed_line_omits_ollama_when_unconfigured(self) -> None:
+        env = os.environ.copy()
+        env.pop("OLLAMA_MODEL", None)
+        env.pop("OLLAMA_URL", None)
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(caption_elapsed_line(81, 0), "whisper 1:21")
+        env["OLLAMA_MODEL"] = "qwen3-coder:30b"
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(
+                caption_elapsed_line(81, 0),
+                "whisper 1:21  ollama 0:00  file 1:21",
+            )
+
+    def test_second_replacement_pass_runs_only_when_cleanup_is_configured(self) -> None:
+        srt = "1\n00:00:01,000 --> 00:00:03,000\nuse a try accept block\n"
+        vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nuse a try accept block\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            rules = Path(tmp) / "sample-captions-replacements.txt"
+            rules.write_text("try accept => try except\n", encoding="utf-8")
+            loaded = load_rules([rules])
+            stem = Path(tmp) / "clip"
+            stem.with_suffix(".srt").write_text(srt, encoding="utf-8")
+            stem.with_suffix(".vtt").write_text(vtt, encoding="utf-8")
+            stem.with_suffix(".txt").write_text("use a try accept block\n", encoding="utf-8")
+            env = os.environ.copy()
+            env.pop("OLLAMA_MODEL", None)
+            env.pop("OLLAMA_URL", None)
+            with patch.dict(os.environ, env, clear=True):
+                finish_written(stem, loaded)
+            self.assertIn("try accept", stem.with_suffix(".srt").read_text(encoding="utf-8"))
+
+            stem.with_suffix(".srt").write_text(srt, encoding="utf-8")
+            stem.with_suffix(".vtt").write_text(vtt, encoding="utf-8")
+            stem.with_suffix(".txt").write_text("use a try accept block\n", encoding="utf-8")
+            env["OLLAMA_MODEL"] = "qwen3-coder:30b"
+            with patch.dict(os.environ, env, clear=True):
+                with patch("tvutil.captions.cleanup_written", return_value=0.0):
+                    finish_written(stem, loaded)
+            self.assertIn("try except", stem.with_suffix(".srt").read_text(encoding="utf-8"))
 
 
 class DescribeTests(unittest.TestCase):

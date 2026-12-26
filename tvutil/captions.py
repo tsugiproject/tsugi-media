@@ -18,7 +18,7 @@ from datetime import date
 from pathlib import Path
 
 from tvutil.catalog import Folder, as_int, caption_rel, entry_map, format_elapsed, text_of, videos_in
-from tvutil.cleanup import cleanup_written, parse_srt, parse_vtt, reconstruct_srt
+from tvutil.cleanup import cleanup_written, ollama_settings, parse_srt, parse_vtt, reconstruct_srt
 from tvutil.segment import segment_written
 from tvutil.wrap import caption_line_width
 
@@ -174,12 +174,7 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bo
             continue
         if note_caption(folder, rel, by="whisper"):
             wrote = True
-        print(
-            "      time  "
-            f"whisper {format_elapsed(whisper_s)}  "
-            f"ollama {format_elapsed(ollama_s)}  "
-            f"file {format_elapsed(whisper_s + ollama_s)}"
-        )
+        print("      time  " + caption_elapsed_line(whisper_s, ollama_s))
     return failures, wrote
 
 
@@ -353,9 +348,19 @@ def srt_cues_changed(before: str, after: str) -> int:
     return changed + abs(len(old) - len(new))
 
 
-def print_replacement_count(count: int, when: str) -> None:
+def print_replacement_count(count: int, when: str | None = None) -> None:
     noun = "line" if count == 1 else "lines"
-    print(f"replacements: {count} caption {noun} patched ({when})")
+    suffix = f" ({when})" if when else ""
+    print(f"replacements: {count} caption {noun} patched{suffix}")
+
+
+def caption_elapsed_line(whisper_s: float, ollama_s: float) -> str:
+    """Whisper time, plus Ollama and file times when cleanup is configured."""
+    parts = [f"whisper {format_elapsed(whisper_s)}"]
+    if ollama_settings() is not None:
+        parts.append(f"ollama {format_elapsed(ollama_s)}")
+        parts.append(f"file {format_elapsed(whisper_s + ollama_s)}")
+    return "  ".join(parts)
 
 
 def replace_written(dest_stem: Path, rules: list[tuple[str, str]]) -> int:
@@ -517,12 +522,28 @@ def transcribe_to(
             raise SystemExit("caption file is empty")
         replaced_srt = dest_stem.with_suffix(".srt")
         after_srt = replaced_srt.read_text(encoding="utf-8") if replaced_srt.is_file() else ""
-        print_replacement_count(srt_cues_changed(original_srt, after_srt), "before cleanup")
+        cleanup = ollama_settings() is not None
+        print_replacement_count(
+            srt_cues_changed(original_srt, after_srt),
+            "before cleanup" if cleanup else None,
+        )
     whisper_s = time.monotonic() - whisper_started
-    ollama_s = cleanup_written(dest_stem)
-    print_replacement_count(replace_written(dest_stem, rules), "after cleanup")
-    segment_written(dest_stem)
+    ollama_s = finish_written(dest_stem, rules)
     return whisper_s, ollama_s
+
+
+def finish_written(dest_stem: Path, rules: list[tuple[str, str]]) -> float:
+    """Optional Ollama cleanup, then caption segmentation.
+
+    When cleanup is configured, replacement rules run again afterward so a
+    known mistake Ollama put back is still corrected. Returns cleanup seconds.
+    """
+    ollama_s = 0.0
+    if ollama_settings() is not None:
+        ollama_s = cleanup_written(dest_stem)
+        print_replacement_count(replace_written(dest_stem, rules), "after cleanup")
+    segment_written(dest_stem)
+    return ollama_s
 
 
 def _one(
