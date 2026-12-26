@@ -19,13 +19,14 @@ from tvutil.captions import (
     fit_prompt,
     load_rules,
     load_vocab_terms,
+    replacement_files_line,
     require_ffmpeg,
     supports_prompt,
     transcribe_to,
     whisper_bin,
     whisper_model,
 )
-from tvutil.catalog import Folder, open_folder, text_of
+from tvutil.catalog import Folder, open_folder, probe_duration, text_of, title_clock
 from tvutil.yamlio import YamlError
 
 
@@ -78,14 +79,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("vocabulary: not found")
         print("prompt:     " + (hint or "(none)"))
-    if rules_paths:
-        print("replacements: " + ", ".join(str(path) for path in rules_paths))
-    else:
-        print("replacements: not found")
+    print(replacement_files_line(rules_paths, rules))
     if vocab and not use_prompt:
         print("NOTE: whisper-cli does not support --prompt; vocabulary will not be used")
 
     dest_stem = source.parent / source.stem
+    length = probe_duration(source)
+    if length is not None:
+        print(f"length:     {title_clock(length)}")
     print()
     sys.stdout.flush()
     whisper_s, ollama_s = transcribe_to(
@@ -98,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         live=True,
     )
     print()
-    print("time  " + caption_elapsed_line(whisper_s, ollama_s))
+    print("time  " + caption_elapsed_line(whisper_s, ollama_s, length))
     print("Done:")
     for suffix in (".txt", ".srt", ".vtt"):
         print(f"  {dest_stem.with_suffix(suffix)}")

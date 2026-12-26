@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tvutil.captions import apply_rules, load_rules
+from tvutil.captions import apply_rules, load_rules, replace_written, srt_cues_changed
+from tvutil.cleanup import parse_srt
 from tvutil.wrap import wrap_srt
 
 
@@ -64,15 +65,90 @@ class CrossCueReplacementTests(unittest.TestCase):
         self.assertIn("We are going to install PyCharm", after)
         self.assertIn("on your computer.", after)
 
-    def test_replacement_that_would_empty_the_next_cue_is_skipped(self) -> None:
+    def test_phrase_split_across_line_breaks_inside_one_srt_cue(self) -> None:
         rules = rules_from("pie charm => PyCharm\n")
         before = (
-            "1\n00:00:01,000 --> 00:00:02,000\npie\n"
-            "\n"
-            "2\n00:00:02,000 --> 00:00:03,000\ncharm\n"
+            "1\n00:00:01,000 --> 00:00:03,000\nWe are going to install pie\n"
+            "charm on your computer.\n"
         )
         after = apply_rules(before, rules, ".srt")
-        self.assertEqual(after, before)
+        self.assertIn("00:00:01,000 --> 00:00:03,000", after)
+        self.assertIn("We are going to install PyCharm on your computer.", after)
+        self.assertNotIn("pie", after)
+
+    def test_phrase_split_across_line_breaks_inside_one_vtt_cue(self) -> None:
+        rules = rules_from("pie charm => PyCharm\n")
+        before = (
+            "WEBVTT\n\n"
+            "00:00:01.000 --> 00:00:03.000\nWe are going to install pie\n"
+            "charm on your computer.\n"
+        )
+        after = apply_rules(before, rules, ".vtt")
+        self.assertIn("00:00:01.000 --> 00:00:03.000", after)
+        self.assertIn("We are going to install PyCharm on your computer.", after)
+
+    def test_replacement_that_consumes_the_next_cue_merges_timing(self) -> None:
+        rules = rules_from("pie charm => PyCharm\n")
+        before = (
+            "1\n00:00:01,000 --> 00:00:02,000\nWe are going to install pie\n"
+            "\n"
+            "2\n00:00:02,000 --> 00:00:03,000\ncharm\n"
+            "\n"
+            "3\n00:00:03,000 --> 00:00:04,500\non your computer.\n"
+        )
+        after = apply_rules(before, rules, ".srt")
+        cues = parse_srt(after)
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0].timing, "00:00:01,000 --> 00:00:03,000")
+        self.assertEqual(cues[0].flat, "We are going to install PyCharm")
+        self.assertEqual(cues[1].ident, "2")
+        self.assertEqual(cues[1].timing, "00:00:03,000 --> 00:00:04,500")
+        self.assertEqual(cues[1].flat, "on your computer.")
+        self.assertEqual(srt_cues_changed(before, after), 2)
+
+    def test_vtt_replacement_that_consumes_the_next_cue_merges_timing(self) -> None:
+        rules = rules_from("pie charm => PyCharm\n")
+        before = (
+            "WEBVTT\n\n"
+            "00:00:01.000 --> 00:00:02.000\npie\n"
+            "\n"
+            "00:00:02.000 --> 00:00:03.000\ncharm\n"
+        )
+        after = apply_rules(before, rules, ".vtt")
+        self.assertIn("00:00:01.000 --> 00:00:03.000", after)
+        self.assertIn("PyCharm", after)
+        self.assertNotIn("00:00:02.000 --> 00:00:03.000", after)
+        self.assertEqual(after.count("-->"), 1)
+
+    def test_consumed_cue_keeps_the_transcript_aligned(self) -> None:
+        rules = rules_from("pie charm => PyCharm\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = Path(tmp) / "clip"
+            stem.with_suffix(".srt").write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\npie\n"
+                "\n"
+                "2\n00:00:02,000 --> 00:00:03,000\ncharm\n"
+                "\n"
+                "3\n00:00:03,000 --> 00:00:04,000\nplease.\n",
+                encoding="utf-8",
+            )
+            stem.with_suffix(".vtt").write_text(
+                "WEBVTT\n\n"
+                "00:00:01.000 --> 00:00:02.000\npie\n"
+                "\n"
+                "00:00:02.000 --> 00:00:03.000\ncharm\n"
+                "\n"
+                "00:00:03.000 --> 00:00:04.000\nplease.\n",
+                encoding="utf-8",
+            )
+            stem.with_suffix(".txt").write_text("pie\ncharm\nplease.\n", encoding="utf-8")
+            self.assertEqual(replace_written(stem, rules), 2)
+            self.assertEqual(
+                stem.with_suffix(".txt").read_text(encoding="utf-8"),
+                "PyCharm\nplease.\n",
+            )
+            self.assertIn("00:00:01,000 --> 00:00:03,000", stem.with_suffix(".srt").read_text(encoding="utf-8"))
+            self.assertIn("00:00:01.000 --> 00:00:03.000", stem.with_suffix(".vtt").read_text(encoding="utf-8"))
 
     def test_within_cue_replacement_still_runs(self) -> None:
         rules = rules_from("pie charm => PyCharm\n")

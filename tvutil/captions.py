@@ -8,6 +8,7 @@ Whisper again.
 
 from __future__ import annotations
 
+import difflib
 import os
 import re
 import shutil
@@ -17,8 +18,18 @@ import time
 from datetime import date
 from pathlib import Path
 
-from tvutil.catalog import Folder, as_int, caption_rel, entry_map, format_elapsed, text_of, videos_in
-from tvutil.cleanup import cleanup_written, ollama_settings, parse_srt, parse_vtt, reconstruct_srt
+from tvutil.catalog import (
+    Folder,
+    as_int,
+    caption_rel,
+    entry_map,
+    format_elapsed,
+    probe_duration,
+    text_of,
+    title_clock,
+    videos_in,
+)
+from tvutil.cleanup import Cue, cleanup_written, ollama_settings, parse_srt, parse_vtt
 from tvutil.segment import segment_written
 from tvutil.wrap import caption_line_width
 
@@ -146,12 +157,8 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bo
         print("vocabulary: " + ", ".join(str(path.relative_to(folder.path)) for path in vocab))
     else:
         print("vocabulary: not found")
-    if rules_paths:
-        print("replacements: " + ", ".join(str(path.relative_to(folder.path)) for path in rules_paths))
-    else:
-        print("replacements: not found")
-
     rules = load_rules(rules_paths)
+    print(replacement_files_line(rules_paths, rules, folder.path))
     supports_prompt = _supports_prompt(whisper)
     failures = 0
     wrote = False
@@ -163,7 +170,8 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bo
         if state.startswith("have "):
             print(f"skip  {rel}  {state}")
             continue
-        print(f"run   {rel}")
+        length = video_seconds(folder, rel)
+        print(f"run   {rel}" + (f"  {title_clock(length)}" if length is not None else ""))
         try:
             whisper_s, ollama_s = _one(
                 folder, rel, whisper, model, prompt if supports_prompt else "", rules
@@ -174,8 +182,18 @@ def transcribe(folder: Folder, *, only: list[str], force: bool) -> tuple[int, bo
             continue
         if note_caption(folder, rel, by="whisper"):
             wrote = True
-        print("      time  " + caption_elapsed_line(whisper_s, ollama_s))
+        print("      time  " + caption_elapsed_line(whisper_s, ollama_s, length))
     return failures, wrote
+
+
+def video_seconds(folder: Folder, rel: str) -> int | None:
+    """Stored duration when media.yaml has it, otherwise ffprobe."""
+    raw = folder.entries.get(rel) if isinstance(folder.entries, dict) else None
+    if isinstance(raw, dict):
+        stored = as_int(raw.get("duration"))
+        if stored is not None:
+            return stored
+    return probe_duration(folder.path / rel)
 
 
 def stored_caption_size(folder: Folder, rel: str) -> int | None:
@@ -290,16 +308,36 @@ def load_rules(paths: list[Path]) -> list[tuple[str, str]]:
     return [(left, right) for left, right, _order in rules]
 
 
+def replacement_files_line(
+    paths: list[Path],
+    rules: list[tuple[str, str]],
+    root: Path | None = None,
+) -> str:
+    """Startup line naming the replacement files and how many rules loaded."""
+    if not paths:
+        return "replacements: not found"
+    names: list[str] = []
+    for path in paths:
+        if root is not None:
+            try:
+                names.append(str(path.relative_to(root)))
+                continue
+            except ValueError:
+                pass
+        names.append(str(path))
+    noun = "rule" if len(rules) == 1 else "rules"
+    return f"replacements: {', '.join(names)} ({len(rules)} {noun})"
+
+
 def apply_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
     if not rules or suffix not in {".vtt", ".srt", ".txt"}:
         return text
-    lined = _apply_line_rules(text, rules, suffix)
-    if suffix not in {".vtt", ".srt"}:
-        return lined
+    if suffix == ".txt":
+        return _apply_line_rules(text, rules, suffix)
     try:
-        return _apply_cross_cue_rules(lined, rules, suffix)
+        return _apply_cue_rules(text, rules, suffix)
     except ValueError:
-        return lined
+        return _apply_line_rules(text, rules, suffix)
 
 
 def _apply_line_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
@@ -320,19 +358,38 @@ def _apply_line_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> s
     return body
 
 
-def _apply_cross_cue_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
-    """Replace a phrase that starts in one cue and finishes in the next."""
-    if suffix == ".srt":
-        cues = parse_srt(text)
-    else:
-        cues = parse_vtt(text)
-    texts = [cue.flat for cue in cues]
-    updated = _cross_cue_texts(cues, texts, rules)
-    if updated == texts:
+def _apply_cue_rules(text: str, rules: list[tuple[str, str]], suffix: str) -> str:
+    """Replace phrases inside a cue, including across its line breaks, then across cues."""
+    cues = parse_srt(text) if suffix == ".srt" else parse_vtt(text)
+    items = [_cue_item(cue, rules) for cue in cues]
+    items = _cross_cue_items(items, rules)
+    if _cue_items_unchanged(cues, items):
         return text
     if suffix == ".srt":
-        return reconstruct_srt(text, cues, updated)
-    return _rebuild_vtt(text, cues, updated)
+        return _rebuild_replaced_srt(text, items)
+    return _rebuild_replaced_vtt(text, items)
+
+
+def _cue_item(cue: Cue, rules: list[tuple[str, str]]) -> dict[str, str]:
+    spoken = _replace_once(cue.flat, rules)
+    return {
+        "ident": cue.ident,
+        "timing": cue.timing,
+        "text": spoken,
+        "raw": cue.raw,
+        "orig_ident": cue.ident,
+        "orig_timing": cue.timing,
+        "orig_flat": cue.flat,
+    }
+
+
+def _cue_items_unchanged(cues: list[Cue], items: list[dict[str, str]]) -> bool:
+    if len(cues) != len(items):
+        return False
+    return all(
+        cue.flat == item["text"] and cue.timing == item["timing"]
+        for cue, item in zip(cues, items)
+    )
 
 
 def srt_cues_changed(before: str, after: str) -> int:
@@ -340,12 +397,16 @@ def srt_cues_changed(before: str, after: str) -> int:
     if before == after:
         return 0
     try:
-        old = parse_srt(before) if before.strip() else []
-        new = parse_srt(after) if after.strip() else []
+        old = [cue.flat for cue in parse_srt(before)] if before.strip() else []
+        new = [cue.flat for cue in parse_srt(after)] if after.strip() else []
     except ValueError:
         return 0
-    changed = sum(1 for left, right in zip(old, new) if left.flat != right.flat)
-    return changed + abs(len(old) - len(new))
+    changed = 0
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
+        if tag != "equal":
+            changed += i2 - i1
+    return changed
 
 
 def print_replacement_count(count: int, when: str | None = None) -> None:
@@ -354,9 +415,16 @@ def print_replacement_count(count: int, when: str | None = None) -> None:
     print(f"replacements: {count} caption {noun} patched{suffix}")
 
 
-def caption_elapsed_line(whisper_s: float, ollama_s: float) -> str:
-    """Whisper time, plus Ollama and file times when cleanup is configured."""
-    parts = [f"whisper {format_elapsed(whisper_s)}"]
+def caption_elapsed_line(
+    whisper_s: float,
+    ollama_s: float,
+    video_s: int | None = None,
+) -> str:
+    """Video length, Whisper time, plus Ollama and file times when cleanup is configured."""
+    parts: list[str] = []
+    if video_s is not None:
+        parts.append(f"video {title_clock(video_s)}")
+    parts.append(f"whisper {format_elapsed(whisper_s)}")
     if ollama_settings() is not None:
         parts.append(f"ollama {format_elapsed(ollama_s)}")
         parts.append(f"file {format_elapsed(whisper_s + ollama_s)}")
@@ -393,10 +461,8 @@ def reapply_replacements(folder: Folder, *, apply: bool, only: list[str] | None 
     rules_paths = find_replacement_sidecars(folder)
     rules = load_rules(rules_paths)
     print(folder.path)
-    if rules_paths:
-        print("replacements: " + ", ".join(str(path.relative_to(folder.path)) for path in rules_paths))
-    else:
-        print("replacements: not found")
+    print(replacement_files_line(rules_paths, rules, folder.path))
+    if not rules_paths:
         return 0
     if not rules:
         print("No replacement rules.")
@@ -606,30 +672,48 @@ def _rule_pattern(rules: list[tuple[str, str]]) -> tuple[dict[str, str], re.Patt
     return mapping, pattern
 
 
-def _cross_cue_texts(cues: list, texts: list[str], rules: list[tuple[str, str]]) -> list[str]:
+def _cross_cue_items(items: list[dict[str, str]], rules: list[tuple[str, str]]) -> list[dict[str, str]]:
+    """Replace a phrase that starts in one cue and finishes in the next."""
     mapping, pattern = _rule_pattern(rules)
     if pattern is None:
-        return texts
-    updated = list(texts)
-    for index in range(len(cues) - 1):
+        return items
+    updated = [dict(item) for item in items]
+    index = 0
+    while index < len(updated) - 1:
         left = updated[index]
         right = updated[index + 1]
-        if not left or not right:
+        if not left["text"] or not right["text"]:
+            index += 1
             continue
-        if _cue_gap(cues[index].timing, cues[index + 1].timing) > CROSS_CUE_GAP:
+        if _cue_gap(left["timing"], right["timing"]) > CROSS_CUE_GAP:
+            index += 1
             continue
-        combined = left + " " + right
-        match = _spanning_match(pattern, combined, len(left))
+        combined = left["text"] + " " + right["text"]
+        match = _spanning_match(pattern, combined, len(left["text"]))
         if match is None:
+            index += 1
             continue
-        consumed = match.end() - (len(left) + 1)
-        remainder = right[consumed:].lstrip()
-        if remainder == "":
+        consumed = match.end() - (len(left["text"]) + 1)
+        remainder = right["text"][consumed:].lstrip()
+        prefix = left["text"][: match.start()]
+        left["text"] = prefix + mapping[match.group(0)]
+        if remainder:
+            right["text"] = remainder
+            index += 1
             continue
-        prefix = left[: match.start()]
-        updated[index] = prefix + mapping[match.group(0)]
-        updated[index + 1] = remainder
+        left["timing"] = _with_end_time(left["timing"], right["timing"])
+        del updated[index + 1]
+        index += 1
     return updated
+
+
+def _with_end_time(timing: str, other_timing: str) -> str:
+    """Keep this cue's start and take the other cue's end."""
+    left, sep, _right = timing.partition("-->")
+    _other_left, other_sep, other_right = other_timing.partition("-->")
+    if not sep or not other_sep:
+        return timing
+    return f"{left}{sep}{other_right}"
 
 
 def _spanning_match(pattern: re.Pattern[str], combined: str, left_len: int) -> re.Match[str] | None:
@@ -668,7 +752,28 @@ def _parse_cue_time(text: str) -> float | None:
     return hours * 3600 + minutes * 60 + seconds + millis / 1000
 
 
-def _rebuild_vtt(original: str, cues: list, texts: list[str]) -> str:
+def _rebuild_replaced_srt(original: str, items: list[dict[str, str]]) -> str:
+    newline = "\r\n" if "\r\n" in original else "\n"
+    rebuilt: list[str] = []
+    for index, item in enumerate(items, start=1):
+        ident = str(index)
+        if (
+            item["text"] == item["orig_flat"]
+            and item["timing"] == item["orig_timing"]
+            and item["orig_ident"] == ident
+        ):
+            rebuilt.append(item["raw"])
+            continue
+        rebuilt.append(f"{ident}{newline}{item['timing']}{newline}{item['text']}")
+    body = (newline + newline).join(rebuilt)
+    if original.endswith(newline) or original.endswith("\n") or rebuilt:
+        body += newline
+    if original.startswith("\ufeff"):
+        body = "\ufeff" + body
+    return body
+
+
+def _rebuild_replaced_vtt(original: str, items: list[dict[str, str]]) -> str:
     newline = "\r\n" if "\r\n" in original else "\n"
     body = original[1:] if original.startswith("\ufeff") else original
     lines = body.split(newline)
@@ -680,11 +785,11 @@ def _rebuild_vtt(original: str, cues: list, texts: list[str]) -> str:
         header_end = index + 1
     header = newline.join(lines[:header_end]).rstrip()
     blocks = [header] if header else ["WEBVTT"]
-    for cue, spoken in zip(cues, texts):
-        if spoken == cue.flat:
-            blocks.append(cue.raw)
+    for item in items:
+        if item["text"] == item["orig_flat"] and item["timing"] == item["orig_timing"]:
+            blocks.append(item["raw"])
             continue
-        blocks.append(f"{cue.timing}{newline}{spoken}")
+        blocks.append(f"{item['timing']}{newline}{item['text']}")
     out = (newline + newline).join(blocks)
     if original.endswith(newline) or original.endswith("\n") or blocks:
         out += newline

@@ -16,11 +16,13 @@ from tvutil.captions import (
     apply_rules,
     caption_elapsed_line,
     finish_written,
+    video_seconds,
     load_rules,
     note_caption,
     plan as caption_plan,
     print_replacement_count,
     replace_written,
+    replacement_files_line,
     srt_cues_changed,
 )
 from tvutil.catalog import (
@@ -537,6 +539,11 @@ class FolderTests(unittest.TestCase):
             with patch("sys.stdout", buf):
                 print_replacement_count(0)
             self.assertEqual(buf.getvalue(), "replacements: 0 caption lines patched\n")
+            self.assertEqual(
+                replacement_files_line([rules], loaded, Path(tmp)),
+                "replacements: sample-captions-replacements.txt (1 rule)",
+            )
+            self.assertEqual(replacement_files_line([], []), "replacements: not found")
 
     def test_caption_elapsed_line_omits_ollama_when_unconfigured(self) -> None:
         env = os.environ.copy()
@@ -544,12 +551,34 @@ class FolderTests(unittest.TestCase):
         env.pop("OLLAMA_URL", None)
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(caption_elapsed_line(81, 0), "whisper 1:21")
+            self.assertEqual(caption_elapsed_line(81, 0, 751), "video 12:31  whisper 1:21")
         env["OLLAMA_MODEL"] = "qwen3-coder:30b"
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(
                 caption_elapsed_line(81, 0),
                 "whisper 1:21  ollama 0:00  file 1:21",
             )
+            self.assertEqual(
+                caption_elapsed_line(81, 0, 751),
+                "video 12:31  whisper 1:21  ollama 0:00  file 1:21",
+            )
+
+    def test_video_seconds_prefers_stored_duration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder_path = Path(tmp)
+            (folder_path / "clip.m4v").write_bytes(b"clip")
+            (folder_path / "media.yaml").write_text(
+                "entries:\n  clip.m4v:\n    duration: 751\n",
+                encoding="utf-8",
+            )
+            folder = open_folder(folder_path)
+            with patch("tvutil.captions.probe_duration", return_value=12) as probe:
+                self.assertEqual(video_seconds(folder, "clip.m4v"), 751)
+                probe.assert_not_called()
+            folder.entries["clip.m4v"] = {}
+            with patch("tvutil.captions.probe_duration", return_value=12) as probe:
+                self.assertEqual(video_seconds(folder, "clip.m4v"), 12)
+                probe.assert_called_once()
 
     def test_second_replacement_pass_runs_only_when_cleanup_is_configured(self) -> None:
         srt = "1\n00:00:01,000 --> 00:00:03,000\nuse a try accept block\n"
