@@ -19,7 +19,6 @@ from pathlib import Path
 from tvutil.yamlio import YamlError, load_file
 
 DEFAULT_URL = "http://localhost:11434"
-DEFAULT_MODEL = "qwen3-coder:30b"
 TEMPERATURE = 0.1
 SEED = 42
 NUM_CTX = 32768
@@ -376,11 +375,15 @@ def fits_context(prompt: str, numbered: str) -> bool:
 
 
 def ollama_settings() -> tuple[str, str] | None:
-    """Return (url, model), or None when cleanup is disabled."""
+    """Return (url, model), or None when cleanup is disabled.
+
+    Cleanup runs only when OLLAMA_MODEL is set. An unset or empty model
+    skips the Ollama pass. An unset URL uses localhost.
+    """
     raw_model = os.environ.get("OLLAMA_MODEL")
-    if raw_model is not None and raw_model.strip() == "":
+    if raw_model is None or raw_model.strip() == "":
         return None
-    model = DEFAULT_MODEL if raw_model is None else raw_model.strip()
+    model = raw_model.strip()
     raw_url = os.environ.get("OLLAMA_URL")
     if raw_url is not None and raw_url.strip() == "":
         return None

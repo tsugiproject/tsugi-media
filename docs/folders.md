@@ -70,7 +70,7 @@ tv-media
 
 `LLAMA_CPP_MODEL` in the same file points `tv captions` at a GGUF for the AI draft. When it is unset, a single `.gguf` in `~/models` is used.
 
-`OLLAMA_URL`, `OLLAMA_MODEL`, and `OLLAMA_PROMPT` are optional. After Whisper writes captions, `tv captions --apply` asks that Ollama model to clean the SRT when the server is running and the model is already installed. Defaults are `http://localhost:11434` and `qwen3-coder:30b`. If `OLLAMA_PROMPT` names a prompt file, that collection prompt is used. Otherwise `caption_cleanup` in `media.yaml` names a prompt file in `whisper/` or next to `media.yaml`. If neither is set, cleanup uses the generic prompt in the tsugi-media checkout. When cleanup starts it prints the prompt file. The Whisper vocabulary and caption replacement lists are appended to that prompt when those files exist. After cleanup, the replacement rules run again on the `.srt`, `.vtt`, and `.txt`. Each file prints how many SRT cues those rules changed before cleanup and after cleanup. A relative `OLLAMA_PROMPT` path is resolved from `MEDIA_ROOT`. Set `OLLAMA_MODEL` to empty to skip cleanup. A missing server, a missing model, a named prompt file that is missing, a lecture of 25 minutes or longer, or a reply that fails validation leaves the Whisper captions in place.
+`OLLAMA_URL`, `OLLAMA_MODEL`, and `OLLAMA_PROMPT` are optional. After Whisper writes captions, `tv captions --apply` asks that Ollama model to clean the SRT when `OLLAMA_MODEL` is set, the server is running, and the model is already installed. An unset `OLLAMA_MODEL` skips cleanup. When a model is named, `OLLAMA_URL` defaults to `http://localhost:11434`. If `OLLAMA_PROMPT` names a prompt file, that collection prompt is used. Otherwise `caption_cleanup` in `media.yaml` names a prompt file in `whisper/` or next to `media.yaml`. If neither is set, cleanup uses the generic prompt in the tsugi-media checkout. When cleanup starts it prints the prompt file. The Whisper vocabulary and caption replacement lists are appended to that prompt when those files exist. After cleanup, the replacement rules run again on the `.srt`, `.vtt`, and `.txt`. Each file prints how many SRT cues those rules changed before cleanup and after cleanup. A relative `OLLAMA_PROMPT` path is resolved from `MEDIA_ROOT`. Leave `OLLAMA_MODEL` unset, or set it to empty, to skip cleanup. A missing server, a missing model, a named prompt file that is missing, a lecture of 25 minutes or longer, or a reply that fails validation leaves the Whisper captions in place.
 
 `WHISPER_MAX_LEN`, `WHISPER_SPLIT_ON_WORD`, and `CAPTION_LINE_WIDTH` are optional overrides. The defaults are `72`, `true`, and `36`. Whisper is started with `--max-len` and `--split-on-word` from those values. After replacements and optional cleanup, captions shorter than one second merge when that stays within the length limit and does not bridge a gap longer than one second. Zero-duration cues fold into a neighbor. Lines wrap to the configured width, and a caption longer than two lines is split. `WHISPER_MAX_LEN=0` turns the merge length limit off. `CAPTION_LINE_WIDTH=0` turns wrapping and the two-line split off. `tv segment --apply` repairs captions already in `captions/` without rerunning Whisper or Ollama. [media.env.example](../media.env.example) shows the variables.
 
@@ -103,8 +103,8 @@ mkdir -p /path/to/media-archive/pyfree-archive
 export MEDIA_ROOT="/path/to/pyfree-media"
 export TSUGI_MEDIA="/path/to/tsugi-media"
 export LLAMA_CPP_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"
-export OLLAMA_URL=http://localhost:11434
-export OLLAMA_MODEL=qwen3-coder:30b
+# export OLLAMA_URL=http://localhost:11434
+# export OLLAMA_MODEL=qwen3-coder:30b
 # export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"
 # export WHISPER_MAX_LEN=72
 # export WHISPER_SPLIT_ON_WORD=true

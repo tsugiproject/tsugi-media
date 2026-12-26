@@ -522,6 +522,22 @@ class OllamaCleanupTests(unittest.TestCase):
                     cleanup_written(stem)
             self.assertEqual(stem.with_suffix(".srt").read_bytes(), before)
 
+    def test_unset_ollama_model_disables_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = self.write_captions(Path(tmp))
+            before = stem.with_suffix(".srt").read_bytes()
+
+            def opener(request, timeout=None):
+                raise AssertionError("Ollama should not be called")
+
+            env = self.cleanup_env(Path(tmp))
+            env.pop("OLLAMA_MODEL")
+            with patch.dict(os.environ, env, clear=False):
+                os.environ.pop("OLLAMA_MODEL", None)
+                with patch("tvutil.cleanup.urllib.request.urlopen", opener):
+                    cleanup_written(stem)
+            self.assertEqual(stem.with_suffix(".srt").read_bytes(), before)
+
     def test_inference_error_keeps_original_srt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             stem = self.write_captions(Path(tmp))

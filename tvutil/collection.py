@@ -417,8 +417,9 @@ def media_env_template(root: Path) -> str:
         f"export MEDIA_ROOT={_quote_env(media_root)}\n"
         f"export TSUGI_MEDIA={_quote_env(checkout)}\n"
         'export LLAMA_CPP_MODEL="$HOME/models/Qwen3-4B-Q4_K_M.gguf"\n'
-        "export OLLAMA_URL=http://localhost:11434\n"
-        "export OLLAMA_MODEL=qwen3-coder:30b\n"
+        "# Optional Ollama caption cleanup. Unset OLLAMA_MODEL skips the pass.\n"
+        "# export OLLAMA_URL=http://localhost:11434\n"
+        "# export OLLAMA_MODEL=qwen3-coder:30b\n"
         '# export OLLAMA_PROMPT="$MEDIA_ROOT/whisper/caption-cleanup.txt"\n'
         "# Caption segmentation defaults. Set WHISPER_MAX_LEN=0 or CAPTION_LINE_WIDTH=0 to disable.\n"
         "# export WHISPER_MAX_LEN=72\n"
