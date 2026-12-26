@@ -14,6 +14,10 @@ Perhaps the most interesting result is that the expensive Ollama experiments hel
 
 Our conclusion is not that Ollama is useless. It is that **Ollama is more valuable as an optional refinement and a source of ideas for improving the caption pipeline than as a mandatory step in the production path.** We should retain the feature in Tsugi Media, but not normally configure it for an entire course.
 
+The final architectural change is just as important as the decision to make Ollama optional. Tsugi Media is moving from a destructive, sequential caption pipeline to a source-preserving architecture. Raw Whisper captions, the output of an optional Ollama pass, Kaltura downloads, and future direct Rev imports are retained separately. The publishable captions are derived from a selected source with deterministic replacements and segmentation.
+
+With per-course Git repositories preserving those sources and the evolving configuration, and ChatGPT in the loop reviewing Git diffs and proposing improvements, we can turn the captioning workflow into a repeatable research process. We can investigate how quickly course-specific knowledge accumulates, how much of Ollama's work can be distilled into replacement rules, and whether occasional exploratory AI runs are sufficient to maintain excellent captions.
+
 ## 1. What we set out to investigate
 
 Technical lectures contain programming languages, commands, filenames, acronyms, product names, and source code identifiers. General-purpose speech recognition systems often recognize the spoken sounds but make mistakes in rendering those terms.
@@ -184,6 +188,14 @@ The log shows that the rules were selectively useful rather than applied uniform
 
 Fifty videos had at least one patch; 47 had none. A patch is a changed caption line/cue, not necessarily a distinct substitution or an independently verified correction. The observed concentration of patches in technical demonstrations is consistent with the intended role of the rules.
 
+**A further configuration iteration**
+
+A final review of the Whisper-only captions against the earlier Ollama results and Kaltura produced 73 additional replacement rules and 28 additional vocabulary terms. The replacement list grew from 196 to 269 rules, and the vocabulary from 367 to 395 terms. The new rules matched 174 occurrences in 36 videos in a longest-match-first scan of the existing flattened transcripts.
+
+Examples include `managepy => manage.py`, `get context data => get_context_data`, `my func => myFunc`, `form as table => form.as_table`, and `poles application => polls application`. Existing high-value vocabulary terms such as `polls`, `mini_django`, `get_context_data`, and `form_valid` were moved forward in the list to improve their chances of fitting inside the Whisper prompt budget.
+
+This was a proposed configuration update following the full-course run, not a measurement of improvements already published. The 174 matches are prospective text matches, not verified corrections against the audio or a count of SRT cues ultimately changed by Tsugi Media. The new configuration has not yet been evaluated on a held-out video set.
+
 ### CA4E — Computer Architecture for Everybody
 
 CA4E provided a separate test of how much quality we could improve without rerunning Whisper or asking an LLM to process the lecture again.
@@ -261,28 +273,50 @@ Even if newer hardware reduces Ollama's runtime, it does not remove the need to 
 
 ## 5. The production workflow going forward
 
-Our preferred default pipeline is:
+### A source-preserving architecture
+
+The earlier implementation often used the caption files themselves as working files: Whisper wrote them, replacements modified them, Ollama optionally edited them, and segmentation reshaped them. Git history helped us reconstruct intermediate states, but successive operations could obscure which transformation introduced a particular change. A new transcription could also overwrite the existing published captions.
+
+The new design makes the distinction explicit: caption generation and caption publication are separate activities. Each candidate source is preserved as produced or received, before applying publication-time replacements and segmentation. Ollama's result is a separate derived candidate, with a recorded relationship to the Whisper source it edited. It does not overwrite its Whisper input.
 
 ```text
-Original video
-    |
-    +-- Whisper with course vocabulary (immediate local captions)
-    |       |
-    |       +-- Optional Ollama cleanup, only if configured
-    |
-    +-- Kaltura / Rev (when available, potentially later)
-            |
-            v
-    Selected caption source
-            |
-    Course-specific deterministic replacements
-            |
-    Deterministic caption segmentation and validation
-            |
-    SRT / VTT / TXT
+                          Original video/audio
+                                  |
+                 +----------------+----------------+
+                 |                |                |
+              Whisper          Kaltura       Direct Rev import
+          + course vocabulary   download       (when available)
+                 |                |                |
+                 v                v                v
+          Whisper source    Kaltura source     Rev source
+                 |
+                 +-- Optional Ollama + cleanup prompt
+                          |
+                          v
+                     Ollama source
+
+          Whisper | Ollama | Kaltura | Rev
+                           |
+                    Select source per video
+                           |
+              Deterministic course replacements
+                           |
+                Segmentation and validation
+                           |
+                 Published SRT / VTT / TXT
 ```
 
-This diagram describes the intended workflow, not a claim that every integration is already implemented. In particular, replacement phrases that span caption boundaries need to remain detectable when segmentation is applied.
+This is the architecture we intend to use going forward; it is not a claim that every source adapter, command, or provenance field is already implemented. Kaltura may itself deliver Rev captions; its delivery mechanism and the captioning provider should be recorded separately when known, rather than treating the same track as two independent observations.
+
+The source collections belong under a clearly identifiable directory hierarchy, such as `caption-sources/`, with one collection per source and matching video-relative paths. The published captions remain in `captions/`. The source files can be updated when we explicitly regenerate or re-download a source, but publication must not modify them. Git retains earlier revisions. Missing sources should remain missing rather than being filled silently from another candidate.
+
+The architecture separates three different kinds of configuration:
+
+- **Vocabulary:** Influences the Whisper transcription itself. Testing a changed vocabulary requires another transcription of the selected audio.
+- **Ollama prompt:** Influences the optional derived Ollama source. Testing a changed prompt requires an Ollama run, but not necessarily another Whisper run.
+- **Replacements and segmentation:** Operate downstream of source selection, making it possible to regenerate and compare published captions without paying for another model run.
+
+This separation is particularly valuable when a two-word replacement crosses a line or caption boundary. We can test the replacement and segmentation code independently of speech recognition and LLM editing.
 
 For instructors without Kaltura or Rev access, the local Whisper pipeline remains a useful standalone solution. It can generate captions quickly enough to support publishing and can be continually improved without a recurring captioning bill.
 
@@ -292,13 +326,47 @@ For DJ4E, the final experiment confirms that we can keep Whisper transcription a
 
 We will also continue to use ChatGPT or another capable assistant periodically to inspect caption diffs and suggest improved vocabulary, replacement rules, and cleanup prompts. This shifts much of the AI effort from processing every video to improving the reusable configuration for the entire course.
 
+### Git as the research record
+
+Each course has its own Git repository, such as `dj4e-media`, `pg4e-media`, and `ca4e-media`. The repositories already contain the course's caption files, `media.yaml`, and the vocabulary, replacement, and prompt files in `whisper/`. We have been using those repositories to reconstruct the research: for example, comparing DJ4E commits `dba1170` and `568f0d8` against the same Kaltura caption set.
+
+With the new source-preserving architecture, Git becomes more than backup or publication history. It is the versioned record of both the evidence and our accumulated knowledge.
+
+- Independent source collections preserve the text and timing supplied by each captioning process.
+- Configuration diffs show the actual vocabulary additions, replacement rules, and prompt refinements accumulated over successive experiments.
+- Published captions are derived artifacts that can be compared with earlier publications and with the preserved sources.
+- Commits identify reproducible experiment inputs and outputs. When practical, source generation, configuration changes, and publication should be committed separately so that a comparison has a clear meaning.
+
+A small run record can identify the media file or hash, source revision, model and version, effective Whisper prompt, Ollama prompt and model when used, configuration commit, processing times, and output source selected for publication. We do not need an elaborate experiment database to get started; Git and a short run manifest or log are sufficient. Recording media identity matters when a lecture is replaced with a new recording under the same filename.
+
+This also means an improvement discovered today can be revisited next semester. We can take a fixed historical source, apply a new rule set, and inspect precisely what changes without disturbing the current publication or retranscribing the lecture.
+
+### ChatGPT in the research loop
+
+ChatGPT has already played a second, distinct AI role in this project. Ollama runs locally and edits individual captions; ChatGPT examines the results at the level of the course repository. It can inspect Git history, align the text of different caption sources independently of cue boundaries, count recurring disagreements, examine surrounding text, and propose revisions to the three configuration files.
+
+The instructor remains responsible for deciding what is a real correction, what is merely a stylistic difference, and what is spoken code versus ordinary language. ChatGPT is not assumed to know what the instructor said. Its suggestions should be reviewed against the caption context and, when necessary, the original audio or teaching materials.
+
+An iterative research workflow could look like this:
+
+1. Generate Whisper captions with the current course vocabulary and commit the pristine source files.
+2. On a representative group of videos, run the optional Ollama pass; retain the results independently. Import Kaltura or Rev captions when available.
+3. Have ChatGPT inspect the repository and compare the sources and configurations. Ask it to identify recurrent recognition errors, corrections unique to Ollama, and ambiguous changes that require review.
+4. Review the proposals. Accept narrow, reliable replacement rules, add or reprioritize useful vocabulary, and improve the optional editing prompt. Commit those changes with the supporting evidence or a concise explanation.
+5. Rebuild published captions from the chosen source with the new configuration, then compare the old and new output. Validate a sample against the lecture audio.
+6. Repeat on new material while monitoring the number of accepted new rules and their effectiveness. Run the expensive AI steps again only when necessary.
+
+A model-assisted code or caption review is not ground truth. ChatGPT should preserve both successful and rejected candidates when they are useful research evidence, flag uncertainty, and avoid promoting an apparent correction merely because two caption sources happen to agree.
+
+This is the complementary division of labor that emerged during the experiments: Whisper handles the audio, Ollama can explore contextual edits, ChatGPT analyzes the larger corpus and proposes durable course knowledge, Git preserves the evidence and knowledge, and ordinary code applies the accepted decisions reliably and cheaply.
+
 ## 6. What should remain in Tsugi Media
 
 - Keep the Ollama cleanup feature, configuration options, and per-course prompts. Do not remove the functionality merely because we choose not to configure it for a particular course.
 - Allow Whisper to operate independently of Ollama.
 - Make vocabulary and replacements useful for both automatically generated and imported caption files.
 - Retain the ability to reapply replacements and run segmentation on existing captions without rerunning either AI model.
-- Preserve original transcripts and timestamps where appropriate, and validate sequence, duration, overlap, line length, and output consistency.
+- Preserve every candidate source independently from publication; keep its transcript and timing intact until explicitly regenerated or refreshed. Validate sequence, duration, overlap, line length, and output consistency in the derived published captions.
 - Make replacements safe across caption boundaries and continue improving the deterministic segmenter to eliminate very short orphan captions.
 - Use Git diffs as a low-cost feedback mechanism for improving course-specific configurations.
 
@@ -314,7 +382,65 @@ The Git comparisons include changes in Whisper input configuration and other cap
 
 A future controlled experiment could freeze one set of Whisper captions, apply the same deterministic replacements to two copies, enable Ollama in only one branch, and manually verify the changed words against the audio. This would measure the genuine incremental corrections, introduced errors, and runtime of the Ollama pass. To test the knowledge-transfer hypothesis separately, we could also compare the original replacement file with the learned replacement file on a held-out set of videos, keeping the raw Whisper output fixed and manually verifying the changes. This would help quantify the lasting value of model-assisted rule development.
 
-## 8. Conclusion
+## 8. Research questions enabled by the new architecture
+
+The original experiments suggest a useful operational decision, but the independent source collections make much more rigorous experiments possible. These are future research questions, not results that have already been established.
+
+### 8.1. What is the marginal benefit of Ollama?
+
+For a fixed raw Whisper source, create two candidate publications: one from Whisper and one from its Ollama-edited counterpart. Apply exactly the same version of the deterministic replacements and segmentation to both. Measure the resulting differences, the runtime of the Ollama stage, and the number of genuine corrections and introduced errors after review against audio.
+
+This isolates Ollama's incremental contribution far better than comparing two end-to-end runs with different vocabulary and replacement configurations.
+
+### 8.2. Can Ollama be used only a few times to learn the course?
+
+Compare the initial configuration with each subsequent learned configuration, holding a set of pristine Whisper inputs fixed. Track accepted new rules, rejected or unsafe candidates, distinct rule hits, corrected and incorrectly changed terms, and remaining errors per hour of material. Compare an Ollama-assisted discovery process with a process that learns from Whisper/Kaltura comparisons alone, with comparable review effort.
+
+The hypothesis is that early exploratory Ollama runs on representative material will yield many reusable corrections, while subsequent rounds yield fewer. If that is true, we can stop routinely running Ollama when its incremental discoveries become small relative to its cost. It may still be useful when a new lecture introduces unfamiliar terminology, or when a course is substantially revised.
+
+To avoid overfitting to captions we have already inspected, reserve a set of representative videos whose captions were not used to develop the rules. Evaluate learned replacements on those held-out videos. A genuinely reusable rule should improve unseen material without introducing disproportionate errors.
+
+### 8.3. Does the value of learned rules transfer between caption sources?
+
+Apply one frozen replacement configuration to each preserved candidate independently: raw Whisper, Ollama, Kaltura and direct Rev where available. Measure the change from its own unmodified baseline. Inspect whether the same rule fixes errors across multiple sources or whether some rules are source-specific or harmful. Use genuine audio-reviewed references for conclusions about accuracy.
+
+This may explain why our course-specific replacement file remains useful even when a high-quality human caption is the starting point.
+
+### 8.4. Which vocabulary terms improve speech recognition?
+
+The vocabulary list is not the same as the actual Whisper prompt. The final DJ4E run loaded 367 vocabulary terms, but only 25 fit within its prompt budget. The independent source architecture allows controlled retranscriptions of a small fixed set with alternative vocabulary priorities, or with and without a particular group of terms.
+
+Keep the Whisper model, audio, and other decoding settings constant; retain each raw result and record the actual prompt. Compare technical identifier accuracy, ordinary word accuracy, and any unwanted bias introduced by the vocabulary. A vocabulary experiment requires another Whisper run, but replacement and segmentation experiments can reuse the fixed outputs.
+
+### 8.5. How does caption readability compare independently of transcription?
+
+Run alternative deterministic segmenters on an unchanged caption source. Compare cue durations, line length, caption count, reading speed, blank or overlapping cues, and semantic boundary quality. In a reviewed sample, check timing against the audio. Repeatedly rewriting presentation should never change the transcript except through explicitly selected text replacements.
+
+This makes the CA4E segmentation work a separate, reproducible performance and accessibility experiment rather than a side effect of changing the transcription model.
+
+### 8.6. A longitudinal study with PY4E
+
+The upcoming PY4E development is an especially good opportunity to follow a course prospectively as new videos are recorded week by week. Instead of inferring the learning process from a completed course, we can begin with a baseline configuration and record its development through Git.
+
+For each batch of new lectures, preserve the immediate Whisper sources, occasionally produce Ollama alternatives, and import later Kaltura/Rev captions. Use ChatGPT to review the differences and propose adjustments to the configuration, evaluate accepted rules on previously unseen videos, then publish from the preferred source. Record the time required to generate the candidates and to review the findings.
+
+Over time, we can examine whether useful new rule discoveries per hour of new material decline, whether the replacement file stabilizes, and whether the resulting quality is maintained as the course introduces new topics. The point is not to reach zero differences between vendors; it is to determine whether a relatively small number of exploratory AI runs and human-reviewed changes can deliver lasting, transferable improvements.
+
+### What we should measure
+
+| Dimension | Suggested measure |
+|---|---|
+| Transcription fidelity | Word error rate on an audio-verified sample; technical identifier accuracy |
+| Source agreement | Normalized token agreement, clearly distinguished from verified accuracy |
+| Ollama contribution | Verified corrections, introduced errors, and runtime beyond a fixed Whisper baseline |
+| Reusable knowledge | Accepted rules per round, rule hit frequency, held-out improvements and false positives |
+| Configuration convergence | Useful new rules or terms discovered per hour of new lecture content |
+| Presentation | Cue duration, line lengths, reading speed, overlap, audio synchronization |
+| Operational cost | Model run time, manual review time, and time to republish |
+
+The most interesting result may not be which captioning system wins. It may be whether expensive generative inference can serve as an occasional teacher for a deterministic, course-specific captioning system. The Git repositories and ChatGPT-assisted analysis make that hypothesis visible, testable, and repeatable.
+
+## 9. Conclusion
 
 The Ollama experiment was worth doing. It established that local AI can provide useful contextual editing of technical captions, and it helped us discover corrections that we can capture in reusable vocabulary and replacement files.
 
@@ -324,7 +450,9 @@ However, the bulk of our captioning effort is better spent on accurate initial t
 
 We should be proud that a local, open-source-oriented captioning pipeline is in the same general ballpark as a professional captioning service. We can use the service where it is available, make small improvements to its output, and still provide a viable alternative for instructors who do not have that service.
 
-**Keep the Ollama feature. Make it optional. Invest in the reusable knowledge rather than repeatedly asking an LLM to rediscover it.**
+The new architecture gives us a permanent record of candidate sources and their provenance. Git records what we learned, ChatGPT helps discover patterns across the corpus, and the production pipeline applies the accumulated knowledge without rewriting the evidence. This turns a practical captioning system into an experimental platform that can get better over time.
+
+**Keep the Ollama feature. Run it selectively to learn. Preserve the sources, version the knowledge, and use deterministic code to publish the captions.**
 
 ## Research records
 

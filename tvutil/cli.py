@@ -153,6 +153,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Write media.yaml, generate sources, adopt missing captions, and draft titles. The default is a dry run.",
     )
+    every.add_argument(
+        "--force",
+        action="store_true",
+        help="Rebuild Whisper and Ollama sources, republish captions, and draft again.",
+    )
 
     qa = sub.add_parser("qa", help="Play a published catalog in a browser")
     qa.add_argument("catalog", help="URL of a public catalog.json")
@@ -282,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "describe":
         return _describe(folder, apply=args.apply, force=args.force, only=args.only)
     if args.cmd == "all":
-        return _all(folder, apply=args.apply)
+        return _all(folder, apply=args.apply, force=args.force)
     parser.error(f"unknown command {args.cmd}")
     return 2
 
@@ -643,26 +648,29 @@ def _describe(folder, *, apply: bool, force: bool, only: list[str]) -> int:
     return 1 if failures else 0
 
 
-def _all(folder, *, apply: bool) -> int:
+def _all(folder, *, apply: bool, force: bool = False) -> int:
     """Init, then meta, then caption sources, adopt, and drafts.
 
     A dry run lists every step. --apply writes the catalog, generates missing
     Whisper and optional Ollama sources, adopts missing published captions,
-    and drafts titles from transcripts that are ready.
+    and drafts titles from transcripts that are ready. --force rebuilds those
+    sources, republishes captions, and drafts again.
     """
     init_notes = add_missing(folder, hint=None)
     meta_notes = apply_meta(folder, only=[], everything=False)
-    whisper_rows = whisper_plan(folder, only=[], force=False)
-    planned_ollama = ollama_plan(folder, only=[], force=False)
+    whisper_rows = whisper_plan(folder, only=[], force=force)
+    planned_ollama = ollama_plan(folder, only=[], force=force)
     ollama_configured = ollama_settings() is not None
     ollama_rows = planned_ollama if ollama_configured else []
     ollama_skip = ""
-    if not ollama_configured and any(
-        state.startswith(("clean ", "adopt hash")) for _rel, state in planned_ollama
+    whisper_will_run = force and any(state.startswith("transcribe") for _rel, state in whisper_rows)
+    if not ollama_configured and (
+        whisper_will_run
+        or any(state.startswith(("clean ", "adopt hash")) for _rel, state in planned_ollama)
     ):
         ollama_skip = "OLLAMA_MODEL is unset. Set it in media.env to run tv captions ollama."
-    adopt_rows = adopt_plan(folder, only=[], force=False, source=None)
-    draft_rows = describe_plan(folder, only=[], force=False)
+    adopt_rows = adopt_plan(folder, only=[], force=force, source=None)
+    draft_rows = describe_plan(folder, only=[], force=force)
     if (
         not init_notes
         and not meta_notes
@@ -677,16 +685,22 @@ def _all(folder, *, apply: bool) -> int:
     yaml_changing = [
         line for line in init_notes + meta_notes if line.startswith(("add ", "meta ", "course_hint"))
     ]
-    need_whisper = _all_need_whisper(folder, whisper_rows)
+    need_whisper = (
+        force and any(state.startswith("transcribe") for _rel, state in whisper_rows)
+    ) or _all_need_whisper(folder, whisper_rows)
     need_whisper_hash = any(state.startswith("adopt hash") for _rel, state in whisper_rows)
     need_ollama = any(state.startswith(("clean ", "adopt hash")) for _rel, state in ollama_rows)
+    if ollama_configured and need_whisper:
+        need_ollama = True
     need_adopt = any(state.startswith(("adopt ", "replace ")) for _rel, state in adopt_rows)
     need_drafts = _need_drafts(draft_rows)
     if need_whisper:
         blocked = _blocked(whisper_unavailable())
         if blocked:
             return blocked
-    if need_ollama and any(state.startswith("clean ") for _rel, state in ollama_rows):
+    if need_ollama and (
+        force or any(state.startswith("clean ") for _rel, state in ollama_rows)
+    ):
         blocked = _blocked(ollama_unavailable(folder.path))
         if blocked:
             return blocked
@@ -713,7 +727,10 @@ def _all(folder, *, apply: bool) -> int:
             if ollama_skip:
                 print(f"skipped  {ollama_skip}")
             for rel, state in ollama_rows:
-                print(f"{state}  {rel}")
+                if force and state.startswith("missing caption-sources/whisper"):
+                    print(f"clean after whisper -> caption-sources/ollama/  {rel}")
+                else:
+                    print(f"{state}  {rel}")
         print("\nadopt")
         for rel, state in adopt_rows:
             print(f"{state}  {rel}")
@@ -758,7 +775,7 @@ def _all(folder, *, apply: bool) -> int:
     if need_whisper:
         print("\nwhisper")
         try:
-            caption_failures, whisper_wrote = generate_whisper(folder, only=[], force=False)
+            caption_failures, whisper_wrote = generate_whisper(folder, only=[], force=force)
         except SystemExit as exc:
             print(str(exc).strip() or "whisper stopped", file=sys.stderr)
             return 1
@@ -770,10 +787,15 @@ def _all(folder, *, apply: bool) -> int:
     if ollama_skip:
         print("\nollama")
         print(f"skipped  {ollama_skip}")
+    if ollama_configured:
+        planned_ollama = ollama_plan(folder, only=[], force=force)
+        need_ollama = any(
+            state.startswith(("clean ", "adopt hash")) for _rel, state in planned_ollama
+        )
     if need_ollama:
         print("\nollama")
         try:
-            ollama_failures, ollama_wrote = generate_ollama(folder, only=[], force=False)
+            ollama_failures, ollama_wrote = generate_ollama(folder, only=[], force=force)
         except SystemExit as exc:
             print(str(exc).strip() or "ollama stopped", file=sys.stderr)
             return 1
@@ -782,17 +804,17 @@ def _all(folder, *, apply: bool) -> int:
     if yaml_wrote:
         save(folder)
         print(f"Wrote {folder.yaml_path}")
-    if need_adopt or need_whisper or need_ollama:
+    if need_adopt or need_whisper or need_ollama or force:
         print("\nadopt")
         adopt_code, wrote_captions = adopt_captions(
-            folder, apply=True, only=[], force=False, source=None
+            folder, apply=True, only=[], force=force, source=None
         )
         failures += adopt_code
         if wrote_captions:
             save(folder)
             print(f"Wrote {folder.yaml_path}")
-    if need_drafts or need_adopt:
-        draft_failures, wrote = _draft_ready(folder, only=[], force=False, model=None)
+    if need_drafts or need_adopt or force:
+        draft_failures, wrote = _draft_ready(folder, only=[], force=force, model=None)
         failures += draft_failures
         if wrote:
             save(folder)

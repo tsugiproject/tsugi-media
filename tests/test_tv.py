@@ -1140,6 +1140,48 @@ class CliTests(unittest.TestCase):
             self.assertIn("Nothing to change.", result.stdout)
             self.assertEqual(yaml_path.read_text(encoding="utf-8"), before)
 
+    def test_all_force_lists_a_rebuild_when_captions_exist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "clip.m4v").write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "clip.vtt").write_text("WEBVTT\n", encoding="utf-8")
+            (captions / "clip.txt").write_text("hello\n", encoding="utf-8")
+            yaml_path = folder / "media.yaml"
+            digest = file_sha256(captions / "clip.txt")
+            yaml_path.write_text(
+                "entries:\n"
+                "  clip.m4v:\n"
+                "    logical_key: clip\n"
+                "    title: Clip\n"
+                "    title_ai: Clip draft\n"
+                "    tags: python, loops\n"
+                "    size: 11\n"
+                "    sha256: abc\n"
+                "    duration: 1\n"
+                "    duration_text: '0:01'\n"
+                "    container_creation: '2026-11-16T12:00:00.000000Z'\n"
+                f"    ai_caption_sha256: {digest}\n"
+                "    description_ai: |\n"
+                "      Draft.\n"
+                "    description: |\n"
+                "      Kept.\n",
+                encoding="utf-8",
+            )
+            kept = subprocess.run([str(TV), "all", str(folder)], capture_output=True, text=True)
+            self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
+            self.assertIn("keep published captions  clip.m4v", kept.stdout)
+            forced = subprocess.run(
+                [str(TV), "all", "--force", str(folder)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+            self.assertIn("transcribe -> caption-sources/whisper/clip.vtt  clip.m4v", forced.stdout)
+            self.assertIn("draft from captions/clip.txt  clip.m4v", forced.stdout)
+            self.assertNotIn("keep published captions  clip.m4v", forced.stdout)
+
     def test_new_creates_a_collection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "pyfree-media"

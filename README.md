@@ -90,6 +90,7 @@ With `media.env` sourced, the folder argument can be left off. Pass a path when 
 | `whisper-one clip.mp4` | Transcribe one file in any folder. Writes `.txt`, `.srt`, and `.vtt` next to the file. |
 | `tv all` | Run init, meta, caption generation, adopt, and drafts. Dry run. |
 | `tv all --apply` | Write the catalog, generate missing sources when published captions are missing, adopt missing captions, and draft titles. |
+| `tv all --apply --force` | Rebuild Whisper and Ollama sources, republish captions, and draft again. |
 | `tv qa URL` | Play each video in a published JSON catalog. No local folder. |
 | `tv-media` | Media folder management app. After `source media.env`, it opens that collection. |
 

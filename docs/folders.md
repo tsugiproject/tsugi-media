@@ -154,7 +154,7 @@ tv captions adopt --apply
 tv describe --apply
 ```
 
-`tv describe` reads `captions/<same-path>.txt`. A missing draft, a broken draft, or a caption whose hash no longer matches `ai_caption_sha256` is new work. A finished draft with a matching hash stays unless `--force`. `tv all` is those steps in order: init, meta, caption generation, adopt, drafts. `tv all --apply` writes the catalog, generates sources when published captions are missing, adopts missing captions, adopts a caption hash for a finished draft, and drafts titles that are still blank or whose caption hash changed.
+`tv describe` reads `captions/<same-path>.txt`. A missing draft, a broken draft, or a caption whose hash no longer matches `ai_caption_sha256` is new work. A finished draft with a matching hash stays unless `--force`. `tv all` is those steps in order: init, meta, caption generation, adopt, drafts. `tv all --apply` writes the catalog, generates sources when published captions are missing, adopts missing captions, adopts a caption hash for a finished draft, and drafts titles that are still blank or whose caption hash changed. `tv all --apply --force` rebuilds Whisper and Ollama sources, republishes captions from `caption_precedence`, and drafts again.
 
 ## A video you re-recorded
 
