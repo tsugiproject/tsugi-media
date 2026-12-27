@@ -30,7 +30,16 @@ from tvutil.captions import (
     whisper_bin,
     whisper_model,
 )
-from tvutil.catalog import Folder, caption_rel, entry_map, file_sha256, text_of, title_clock, videos_in
+from tvutil.catalog import (
+    Folder,
+    caption_rel,
+    entry_map,
+    file_sha256,
+    save_progress,
+    text_of,
+    title_clock,
+    videos_in,
+)
 from tvutil.cleanup import cleanup_written, ollama_settings, parse_srt, parse_vtt
 from tvutil.ready import ollama_unavailable, ollama_unconfigured, reason_text
 from tvutil.segment import segment_written
@@ -287,6 +296,7 @@ def adopt_whisper_hashes(folder: Folder, *, only: list[str]) -> bool:
             continue
         if note_source_sha(folder, rel, "whisper"):
             wrote = True
+            save_progress(folder)
             print(f"adopt  {rel}  {SOURCE_SHA['whisper']}")
     return wrote
 
@@ -381,6 +391,7 @@ def generate_whisper(folder: Folder, *, only: list[str], force: bool) -> tuple[i
         if state.startswith("adopt hash"):
             if note_source_sha(folder, rel, "whisper"):
                 wrote = True
+                save_progress(folder)
                 print(f"adopt  {rel}  {SOURCE_SHA['whisper']}")
             else:
                 print(f"skip  {rel}  {state}")
@@ -405,6 +416,7 @@ def generate_whisper(folder: Folder, *, only: list[str], force: bool) -> tuple[i
             continue
         if note_source_sha(folder, rel, "whisper"):
             wrote = True
+        save_progress(folder)
         print(f"      {source_rel('whisper', rel)}")
         print("      time  " + caption_elapsed_line(whisper_s, 0.0, length, include_ollama=False))
     return failures, wrote
@@ -497,6 +509,7 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
             changed = clear_ollama_failed(folder, rel) or changed
             if changed:
                 yaml_wrote = True
+                save_progress(folder)
                 print(f"adopt  {rel}  {SOURCE_SHA['ollama']}")
             else:
                 print(f"skip  {rel}  {state}")
@@ -515,6 +528,7 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
                     source_digest(folder.path, "whisper", rel),
                 ):
                     yaml_wrote = True
+                    save_progress(folder)
             continue
         if note_source_sha(folder, rel, "whisper"):
             yaml_wrote = True
@@ -524,6 +538,7 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
             yaml_wrote = True
         if clear_ollama_failed(folder, rel):
             yaml_wrote = True
+        save_progress(folder)
         print(f"      {source_rel('ollama', rel)}")
     return failures, yaml_wrote
 
@@ -670,18 +685,24 @@ def adopt_captions(
             kept += 1
             if apply and record_blank_source_hashes(folder, rel):
                 wrote = True
+                save_progress(folder)
             continue
         if state.startswith("adopt hash"):
             print(f"adopt    {rel}  {state}")
             kept += 1
             if apply:
                 by = planned_source(state) or stored_caption_by(folder, rel)
+                changed = False
                 if by in SOURCE_NAMES and note_sha(
                     folder, rel, CAPTION_SOURCE_SHA, source_digest(folder.path, by, rel)
                 ):
                     wrote = True
+                    changed = True
                 if record_blank_source_hashes(folder, rel):
                     wrote = True
+                    changed = True
+                if changed:
+                    save_progress(folder)
             continue
         if state.startswith(("no valid", "missing ", "invalid ")):
             print(f"miss     {rel}  {state}")
@@ -717,6 +738,7 @@ def adopt_captions(
             wrote = True
         if record_blank_source_hashes(folder, rel):
             wrote = True
+        save_progress(folder)
         adopted += 1
     print(f"{adopted} adopted, {kept} kept, {missing} missing sources")
     if not apply:

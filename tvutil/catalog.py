@@ -810,6 +810,11 @@ def save(folder: Folder) -> None:
         folder.doc["entries"] = {path: entries[path] for path in sorted_entry_paths(entries)}
 
 
+def save_progress(folder: Folder) -> None:
+    """Write media.yaml after one lecture so an abort leaves hashes matching disk."""
+    save(folder)
+
+
 def _unsafe(relative: str) -> bool:
     relative = relative.replace("\\", "/").strip()
     if relative == "" or relative.startswith("/") or "\0" in relative:

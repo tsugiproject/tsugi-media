@@ -23,7 +23,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from tvutil.catalog import Folder, as_int, caption_rel, entry_map, text_of, videos_in
+from tvutil.catalog import Folder, as_int, caption_rel, entry_map, save_progress, text_of, videos_in
 from tvutil.sources import SOURCE_ROOT
 from tvutil.yamlio import YamlError
 
@@ -395,6 +395,7 @@ def pull(
         print(f"       {remote_entry.id}  {remote_entry.name}  ({item.how})")
         if apply and _bootstrap_id(folder, video, remote_entry.id):
             wrote_yaml = True
+            save_progress(folder)
             print(f"       kaltura_id {remote_entry.id}")
         elif not video.kaltura_id:
             print(f"       would set kaltura_id {remote_entry.id}")
@@ -444,6 +445,7 @@ def pull(
                 print(f"have   {dest.relative_to(folder.path).as_posix()}  hash unchanged")
             if _store_caption_meta(folder, video.rel, digest, source):
                 wrote_yaml = True
+                save_progress(folder)
             print("keep   captions/")
             _print_compare(folder.path, video.rel, dest)
         except (KalturaError, ValueError, OSError) as exc:

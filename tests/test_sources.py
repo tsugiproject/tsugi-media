@@ -357,6 +357,9 @@ class OllamaCommandTests(unittest.TestCase):
             self.assertEqual(ollama.read_text(encoding="utf-8"), whisper.read_text(encoding="utf-8"))
             self.assertEqual(opened.entries["clip.m4v"][SOURCE_SHA["ollama"]], file_sha256(ollama))
             self.assertEqual(opened.entries["clip.m4v"][OLLAMA_WHISPER_SHA], file_sha256(whisper))
+            saved = open_folder(folder)
+            self.assertEqual(saved.entries["clip.m4v"][SOURCE_SHA["ollama"]], file_sha256(ollama))
+            self.assertEqual(saved.entries["clip.m4v"][OLLAMA_WHISPER_SHA], file_sha256(whisper))
             self.assertEqual(
                 ollama_plan(opened, only=[], force=False),
                 [("clip.m4v", "have caption-sources/ollama/clip.vtt")],
@@ -391,6 +394,12 @@ class OllamaCommandTests(unittest.TestCase):
             whisper = valid_source_file(folder, "whisper", "clip.m4v")
             self.assertIsNotNone(whisper)
             self.assertEqual(opened.entries["clip.m4v"][OLLAMA_FAILED_WHISPER_SHA], file_sha256(whisper))
+            saved = open_folder(folder)
+            self.assertEqual(saved.entries["clip.m4v"][OLLAMA_STATUS], "failed")
+            self.assertEqual(
+                saved.entries["clip.m4v"][OLLAMA_FAILED_REASON],
+                "Ollama truncated the caption cleanup",
+            )
             self.assertEqual(
                 ollama_plan(opened, only=[], force=False),
                 [("clip.m4v", "failed caption-sources/ollama/clip.vtt  Ollama truncated the caption cleanup")],

@@ -30,6 +30,7 @@ from tvutil.catalog import (
     caption_rel,
     entry_map,
     file_sha256,
+    save_progress,
     format_elapsed,
     text_of,
     title_clock,
@@ -127,6 +128,7 @@ def describe(
             entry[AI_CAPTION_SHA] = file_sha256(transcript_path)
             folder.entries[rel] = entry
             wrote += 1
+            save_progress(folder)
             print(f"adopt  {rel}  {AI_CAPTION_SHA}")
             continue
         if not state.startswith("draft "):
@@ -156,6 +158,7 @@ def describe(
         entry[AI_CAPTION_SHA] = file_sha256(transcript_path)
         folder.entries[rel] = entry
         wrote += 1
+        save_progress(folder)
         print(f"      {placed}  {entry[placed]}")
         if tag_field:
             print(f"      {tag_field}  {entry[tag_field]}")
