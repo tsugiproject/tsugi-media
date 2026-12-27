@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 from pathlib import Path
 
 from tvutil.captions import (
@@ -35,6 +36,7 @@ from tvutil.catalog import (
     caption_rel,
     entry_map,
     file_sha256,
+    format_elapsed,
     save_progress,
     text_of,
     title_clock,
@@ -514,11 +516,14 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
             else:
                 print(f"skip  {rel}  {state}")
             continue
-        print(f"run   {rel}")
+        length = video_seconds(folder, rel)
+        print(f"run   {rel}" + (f"  {title_clock(length)}" if length is not None else ""))
+        started = time.monotonic()
         try:
             enhance_one(folder.path, rel)
         except (OSError, ValueError) as exc:
             print(f"fail  {rel}  {exc}")
+            print("      time  " + ollama_elapsed_line(time.monotonic() - started, length))
             failures += 1
             if valid_source_file(folder.path, "ollama", rel) is None:
                 if note_ollama_failed(
@@ -540,7 +545,17 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
             yaml_wrote = True
         save_progress(folder)
         print(f"      {source_rel('ollama', rel)}")
+        print("      time  " + ollama_elapsed_line(time.monotonic() - started, length))
     return failures, yaml_wrote
+
+
+def ollama_elapsed_line(ollama_s: float, video_s: int | None = None) -> str:
+    """Video length and Ollama cleanup time for one lecture."""
+    parts: list[str] = []
+    if video_s is not None:
+        parts.append(f"video {title_clock(video_s)}")
+    parts.append(f"ollama {format_elapsed(ollama_s)}")
+    return "  ".join(parts)
 
 
 def enhance_one(root: Path, rel: str) -> None:

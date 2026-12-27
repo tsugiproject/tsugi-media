@@ -344,12 +344,15 @@ class OllamaCommandTests(unittest.TestCase):
             def fake_cleanup(stem: Path) -> tuple[float, str]:
                 return 0.1, ""
 
+            buf = StringIO()
             with patch.dict("os.environ", env, clear=False):
                 with patch("tvutil.sources.ollama_unavailable", return_value=None):
                     with patch("tvutil.sources.cleanup_written", side_effect=fake_cleanup):
-                        failures, wrote = generate_ollama(opened, only=[], force=False)
+                        with patch("sys.stdout", buf):
+                            failures, wrote = generate_ollama(opened, only=[], force=False)
             self.assertEqual(failures, 0)
             self.assertTrue(wrote)
+            self.assertIn("time  ollama ", buf.getvalue())
             ollama = valid_source_file(folder, "ollama", "clip.m4v")
             whisper = valid_source_file(folder, "whisper", "clip.m4v")
             self.assertIsNotNone(ollama)
@@ -385,6 +388,7 @@ class OllamaCommandTests(unittest.TestCase):
             self.assertEqual(failures, 1)
             self.assertTrue(wrote)
             self.assertIn("fail  clip.m4v  Ollama truncated the caption cleanup", buf.getvalue())
+            self.assertIn("time  ollama ", buf.getvalue())
             self.assertIsNone(valid_source_file(folder, "ollama", "clip.m4v"))
             self.assertEqual(opened.entries["clip.m4v"][OLLAMA_STATUS], "failed")
             self.assertEqual(

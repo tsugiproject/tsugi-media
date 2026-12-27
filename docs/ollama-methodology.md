@@ -76,6 +76,30 @@ Not every source needs to exist. The generated SRT/VTT/TXT files may vary by sou
 
 Changing vocabulary does not retroactively change an existing Whisper source. Changing the cleanup prompt does not alter an existing Ollama source. Changing replacement rules can immediately improve derived captions from any suitable preserved source.
 
+### Three workflows
+
+#### Workflow 1: developing a course with Ollama
+
+![Course development flow: vocabulary and replacements inform Whisper; Ollama edits the transcript; ChatGPT reviews the edits and proposes new vocabulary and replacements; the selected caption source and new replacement rules feed the deterministic patch; the improved configuration feeds the next iteration.](images/ollama-course-development.png)
+
+During course development, use Ollama to discover recognition mistakes and ChatGPT (or a human reviewer) to identify safe, reusable corrections. The updated vocabulary informs future Whisper runs. The updated replacements can immediately be applied to the selected existing caption source. The feedback arrow represents a versioned improvement to the course configuration, not a modification of the original caption sources.
+
+#### Workflow 2: maintaining a mature course
+
+![Routine production flow: accumulated vocabulary informs Whisper, the replacement rules feed the deterministic patch, and the patch produces final captions without an Ollama pass.](images/ollama-routine-production.png)
+
+Once the vocabulary and replacements are well tuned, generate Whisper captions for new or updated videos and apply the accumulated replacements. Ollama is no longer a necessary production step. Existing source captions can also be republished using the new rules without retranscribing.
+
+#### Workflow 3: producing captions with Whisper and Rev
+
+![Parallel production flow: Whisper and the current configuration provide immediate production captions; a later Rev transcript is analyzed with ChatGPT to develop new vocabulary and replacements; the Rev source and new rules feed a deterministic patch, and the improved configuration returns to the Whisper workflow.](images/whisper-rev-production.png)
+
+Where Rev is available, publish patched Whisper captions as soon as practical. Submit the video for captioning independently (for example, through Kaltura when the institution provides that service). When the Rev captions arrive, preserve them as received, compare them with the corresponding Whisper captions, and use the differences to identify potential vocabulary and replacement improvements. Verify those candidates against the course material and, when needed, the audio.
+
+Apply the reviewed replacement configuration to the selected Rev source to produce a revised publication, and feed the improved configuration into future Whisper runs. This permits continuous improvement without running Ollama routinely. If Rev is delivered by Kaltura, distinguish that track from an automatic Kaltura caption. The choice of source should depend on provenance, the quality of the transcript and the accessibility requirements of the course.
+
+In all three workflows, the patch represents applying deterministic replacements and repairing caption segmentation. Only the derived publication changes; preserve the original sources and record the configuration revisions in Git.
+
 ## 3. Prepare a course and a baseline
 
 Install Tsugi Media using the project's [README](https://github.com/tsugiproject/tsugi-media) and [collection walkthrough](https://github.com/tsugiproject/tsugi-media/blob/main/docs/folders.md). Install and start Ollama separately if you elect to use it; Tsugi Media does not start the service or download its models for you.
