@@ -496,11 +496,11 @@ def _cleanup_written(dest_stem: Path, srt_path: Path) -> str:
         return str(exc)
     changed = sum(1 for cue, text in zip(cues, texts) if text != cue.flat)
     if rebuilt == original:
-        print("cleanup: 0 caption lines patched")
+        print("cleanup: 0 caption lines patched by ollama pass")
         return ""
     _replace_captions(dest_stem, rebuilt, cues, texts)
     noun = "line" if changed == 1 else "lines"
-    print(f"cleanup: {changed} caption {noun} patched")
+    print(f"cleanup: {changed} caption {noun} patched by ollama pass")
     return ""
 
 

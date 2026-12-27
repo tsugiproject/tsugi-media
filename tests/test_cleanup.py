@@ -404,7 +404,7 @@ class OllamaCleanupTests(unittest.TestCase):
                     with patch("sys.stdout", captured):
                         cleanup_written(stem)
             self.assertIn("cleanup: prompt whisper/caption-cleanup.txt", captured.getvalue())
-            self.assertIn("cleanup: 2 caption lines patched", captured.getvalue())
+            self.assertIn("cleanup: 2 caption lines patched by ollama pass", captured.getvalue())
 
     def test_cleanup_prompt_includes_full_vocabulary_and_replacements(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
