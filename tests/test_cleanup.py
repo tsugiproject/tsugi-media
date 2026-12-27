@@ -267,7 +267,8 @@ class OllamaCleanupTests(unittest.TestCase):
             opener = self.fake_urlopen(stream_payload(reply))
             with patch.dict(os.environ, self.cleanup_env(Path(tmp)), clear=False):
                 with patch("tvutil.cleanup.urllib.request.urlopen", opener):
-                    cleanup_written(stem)
+                    _seconds, reason = cleanup_written(stem)
+            self.assertEqual(reason, "")
             self.assertEqual(stem.with_suffix(".srt").read_bytes(), before)
 
     def test_ollama_down_keeps_original_srt(self) -> None:

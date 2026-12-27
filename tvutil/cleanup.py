@@ -66,20 +66,22 @@ class Cue:
         return " ".join(parts)
 
 
-def cleanup_written(dest_stem: Path) -> float:
+def cleanup_written(dest_stem: Path) -> tuple[float, str]:
     """Post-process dest_stem.srt when Ollama can do it. Never raises.
 
-    Returns the seconds spent in cleanup, including a skip.
+    Returns ``(seconds, reason)``. An empty reason means cleanup succeeded,
+    including a successful reply that changed no caption lines.
     """
     started = time.monotonic()
     srt_path = dest_stem.with_suffix(".srt")
     if not srt_path.is_file():
-        return 0.0
+        return 0.0, "caption file is missing"
     try:
-        _cleanup_written(dest_stem, srt_path)
+        reason = _cleanup_written(dest_stem, srt_path)
     except Exception as exc:
         print(f"cleanup: skipped ({exc})")
-    return time.monotonic() - started
+        reason = str(exc)
+    return time.monotonic() - started, reason
 
 
 def numbered_text(cues: list[Cue]) -> str:
@@ -451,14 +453,17 @@ def ollama_generate(url: str, model: str, prompt: str) -> str:
     return "".join(pieces)
 
 
-def _cleanup_written(dest_stem: Path, srt_path: Path) -> None:
+def _cleanup_written(dest_stem: Path, srt_path: Path) -> str:
+    """Clean dest_stem. Returns an empty string on success, or a failure reason."""
     settings = ollama_settings()
     if settings is None:
-        return
+        return "OLLAMA_MODEL is unset"
     prompt_path = resolve_prompt_path(dest_stem)
     prompt_text = load_prompt(dest_stem)
     if prompt_text is None:
-        return
+        if not prompt_path.is_file():
+            return f"prompt not found: {prompt_path}"
+        return f"prompt is empty: {prompt_path}"
     print(f"cleanup: prompt {prompt_label(prompt_path, dest_stem)}")
     url, model = settings
     original = _read(srt_path)
@@ -466,18 +471,18 @@ def _cleanup_written(dest_stem: Path, srt_path: Path) -> None:
         cues = parse_srt(original)
     except ValueError as exc:
         print(f"cleanup: skipped ({exc})")
-        return
+        return str(exc)
     if lecture_seconds(cues) >= MAX_CLEANUP_SECONDS:
         print("cleanup: skipped (lecture is 25 minutes or longer)")
-        return
+        return "lecture is 25 minutes or longer"
     prompt = cleanup_prompt(prompt_text, dest_stem, original)
     if not fits_context(prompt, original):
         print("cleanup: skipped (captions do not fit the model context)")
-        return
+        return "captions do not fit the model context"
     reason = ollama_ready(url, model)
     if reason:
         print(f"cleanup: skipped ({reason})")
-        return
+        return reason
     print(f"cleanup: {model}")
     try:
         response = ollama_generate(url, model, prompt)
@@ -488,14 +493,15 @@ def _cleanup_written(dest_stem: Path, srt_path: Path) -> None:
         parse_srt(rebuilt)
     except Exception as exc:
         print(f"cleanup: skipped ({exc})")
-        return
+        return str(exc)
     changed = sum(1 for cue, text in zip(cues, texts) if text != cue.flat)
     if rebuilt == original:
         print("cleanup: 0 caption lines patched")
-        return
+        return ""
     _replace_captions(dest_stem, rebuilt, cues, texts)
     noun = "line" if changed == 1 else "lines"
     print(f"cleanup: {changed} caption {noun} patched")
+    return ""
 
 
 def _replace_captions(

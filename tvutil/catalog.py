@@ -566,13 +566,17 @@ def _source_hash_findings(folder: Folder, rel: str, entry: dict) -> list[Finding
     """Warn when a stored caption-source hash no longer matches the file."""
     from tvutil.sources import (
         CAPTION_SOURCE_SHA,
+        OLLAMA_FAILED_WHISPER_SHA,
+        OLLAMA_STATUS,
         OLLAMA_WHISPER_SHA,
         SOURCE_NAMES,
         SOURCE_SHA,
         source_digest,
         source_hash_stale,
         stored_caption_by,
+        stored_field,
         stored_sha,
+        valid_source_file,
     )
 
     findings: list[Finding] = []
@@ -608,6 +612,25 @@ def _source_hash_findings(folder: Folder, rel: str, entry: dict) -> list[Finding
                 "ollama_whisper_sha256 does not match the Whisper source; tv captions ollama will clean again",
             )
         )
+    if stored_field(folder, rel, OLLAMA_STATUS).lower() == "failed":
+        if valid_source_file(folder.path, "ollama", rel) is None:
+            failed_from = stored_sha(folder, rel, OLLAMA_FAILED_WHISPER_SHA)
+            if failed_from and whisper_hash and failed_from != whisper_hash:
+                findings.append(
+                    Finding(
+                        "sources",
+                        rel,
+                        "ollama_status is failed and the Whisper source changed; tv captions ollama will clean again",
+                    )
+                )
+            else:
+                findings.append(
+                    Finding(
+                        "sources",
+                        rel,
+                        "ollama_status is failed; tv captions ollama --force will try again",
+                    )
+                )
     return findings
 
 

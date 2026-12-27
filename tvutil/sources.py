@@ -47,6 +47,9 @@ SOURCE_SHA = {
     "rev": "rev_caption_sha256",
 }
 OLLAMA_WHISPER_SHA = "ollama_whisper_sha256"
+OLLAMA_STATUS = "ollama_status"
+OLLAMA_FAILED_REASON = "ollama_failed_reason"
+OLLAMA_FAILED_WHISPER_SHA = "ollama_failed_whisper_sha256"
 CAPTION_SOURCE_SHA = "caption_source_sha256"
 
 
@@ -193,6 +196,13 @@ def stored_sha(folder: Folder, rel: str, field: str) -> str:
     return text_of(raw.get(field)).lower()
 
 
+def stored_field(folder: Folder, rel: str, field: str) -> str:
+    raw = folder.entries.get(rel) if isinstance(folder.entries, dict) else None
+    if not isinstance(raw, dict):
+        return ""
+    return text_of(raw.get(field))
+
+
 def stored_caption_by(folder: Folder, rel: str) -> str:
     raw = folder.entries.get(rel) if isinstance(folder.entries, dict) else None
     if not isinstance(raw, dict):
@@ -218,6 +228,44 @@ def note_sha(folder: Folder, rel: str, field: str, digest: str) -> bool:
     entry[field] = digest
     folder.entries[rel] = entry
     return True
+
+
+def note_field(folder: Folder, rel: str, field: str, value: str) -> bool:
+    """Set or clear one media.yaml field. An empty value removes the field."""
+    if rel not in folder.entries:
+        return False
+    entry = entry_map(folder.entries[rel], rel)
+    current = text_of(entry.get(field))
+    if value:
+        if current == value:
+            return False
+        entry[field] = value
+    else:
+        if field not in entry:
+            return False
+        entry.pop(field, None)
+    folder.entries[rel] = entry
+    return True
+
+
+def ollama_failed(folder: Folder, rel: str) -> bool:
+    return stored_field(folder, rel, OLLAMA_STATUS).lower() == "failed"
+
+
+def note_ollama_failed(folder: Folder, rel: str, reason: str, whisper_hash: str) -> bool:
+    """Record a failed Ollama cleanup so a later run can skip it."""
+    changed = note_field(folder, rel, OLLAMA_STATUS, "failed")
+    changed = note_field(folder, rel, OLLAMA_FAILED_REASON, reason) or changed
+    if whisper_hash:
+        changed = note_sha(folder, rel, OLLAMA_FAILED_WHISPER_SHA, whisper_hash) or changed
+    return changed
+
+
+def clear_ollama_failed(folder: Folder, rel: str) -> bool:
+    changed = note_field(folder, rel, OLLAMA_STATUS, "")
+    changed = note_field(folder, rel, OLLAMA_FAILED_REASON, "") or changed
+    changed = note_field(folder, rel, OLLAMA_FAILED_WHISPER_SHA, "") or changed
+    return changed
 
 
 def note_source_sha(folder: Folder, rel: str, source: str) -> bool:
@@ -386,6 +434,17 @@ def ollama_plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[s
                 continue
             rows.append((rel, "clean -> " + dest + "  whisper hash changed"))
             continue
+        if existing is None and ollama_failed(folder, rel) and not force:
+            failed_from = stored_sha(folder, rel, OLLAMA_FAILED_WHISPER_SHA)
+            if failed_from and failed_from != whisper_hash:
+                rows.append((rel, "clean -> " + dest + "  whisper hash changed"))
+                continue
+            reason = stored_field(folder, rel, OLLAMA_FAILED_REASON)
+            state = "failed " + dest
+            if reason:
+                state += "  " + reason
+            rows.append((rel, state))
+            continue
         rows.append((rel, "clean -> " + dest))
     return rows
 
@@ -395,6 +454,8 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
 
     Returns ``(failures, wrote_yaml)``. An Ollama source is kept when the
     Whisper hash it was made from still matches, unless ``force`` is set.
+    A failed cleanup is recorded and skipped until ``force``, unless the
+    Whisper hash changed.
     """
     rows = ollama_plan(folder, only=only, force=force)
     need_model = any(state.startswith("clean ") for _rel, state in rows)
@@ -426,10 +487,14 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
         if state.startswith("have "):
             print(f"skip  {rel}  {state}")
             continue
+        if state.startswith("failed "):
+            print(f"skip  {rel}  {state}")
+            continue
         if state.startswith("adopt hash"):
             changed = note_source_sha(folder, rel, "whisper")
             changed = note_sha(folder, rel, OLLAMA_WHISPER_SHA, source_digest(folder.path, "whisper", rel)) or changed
             changed = note_source_sha(folder, rel, "ollama") or changed
+            changed = clear_ollama_failed(folder, rel) or changed
             if changed:
                 yaml_wrote = True
                 print(f"adopt  {rel}  {SOURCE_SHA['ollama']}")
@@ -438,14 +503,18 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
             continue
         print(f"run   {rel}")
         try:
-            wrote = enhance_one(folder.path, rel)
+            enhance_one(folder.path, rel)
         except (OSError, ValueError) as exc:
             print(f"fail  {rel}  {exc}")
             failures += 1
-            continue
-        if not wrote:
-            print(f"skip  {rel}  ollama left the Whisper source unchanged")
-            failures += 1
+            if valid_source_file(folder.path, "ollama", rel) is None:
+                if note_ollama_failed(
+                    folder,
+                    rel,
+                    str(exc),
+                    source_digest(folder.path, "whisper", rel),
+                ):
+                    yaml_wrote = True
             continue
         if note_source_sha(folder, rel, "whisper"):
             yaml_wrote = True
@@ -453,34 +522,44 @@ def generate_ollama(folder: Folder, *, only: list[str], force: bool) -> tuple[in
             yaml_wrote = True
         if note_source_sha(folder, rel, "ollama"):
             yaml_wrote = True
+        if clear_ollama_failed(folder, rel):
+            yaml_wrote = True
         print(f"      {source_rel('ollama', rel)}")
     return failures, yaml_wrote
 
 
-def enhance_one(root: Path, rel: str) -> bool:
-    """Copy the Whisper source, run Ollama, and keep the result when cleanup wrote."""
+def enhance_one(root: Path, rel: str) -> None:
+    """Copy the Whisper source, run Ollama, and keep a successful result.
+
+    A successful cleanup is kept even when the caption text is unchanged.
+    A failure restores any previous Ollama source. Raises ValueError with
+    the failure reason. Replacements and segmentation wait until adopt.
+    """
     src_stem = source_stem(root, "whisper", rel)
     dest_stem = source_stem(root, "ollama", rel)
     dest_stem.parent.mkdir(parents=True, exist_ok=True)
-    copied = False
-    for suffix in CAPTION_SUFFIXES:
-        src = src_stem.with_suffix(suffix)
-        if not src.is_file():
-            continue
-        shutil.copy2(src, dest_stem.with_suffix(suffix))
-        copied = True
-    if not copied or not dest_stem.with_suffix(".srt").is_file():
-        _remove_stem(dest_stem)
-        raise ValueError("whisper source has no SRT")
-    before = dest_stem.with_suffix(".srt").read_text(encoding="utf-8")
-    cleanup_written(dest_stem)
-    after_path = dest_stem.with_suffix(".srt")
-    after = after_path.read_text(encoding="utf-8") if after_path.is_file() else ""
-    if after == before:
-        _remove_stem(dest_stem)
-        return False
-    segment_written(dest_stem)
-    return True
+    previous = _stem_snapshot(dest_stem)
+    try:
+        copied = False
+        for suffix in CAPTION_SUFFIXES:
+            src = src_stem.with_suffix(suffix)
+            if not src.is_file():
+                continue
+            shutil.copy2(src, dest_stem.with_suffix(suffix))
+            copied = True
+        if not copied or not dest_stem.with_suffix(".srt").is_file():
+            raise ValueError("whisper source has no SRT")
+        _seconds, reason = cleanup_written(dest_stem)
+        if reason:
+            raise ValueError(reason)
+        if not caption_file_ok(dest_stem.with_suffix(".srt")):
+            raise ValueError("ollama source is not valid SRT")
+    except Exception:
+        if previous:
+            _restore_stem(dest_stem, previous)
+        else:
+            _remove_stem(dest_stem)
+        raise
 
 
 def adopt_plan(
@@ -679,6 +758,12 @@ def caption_status(folder: Folder) -> int:
     for source in SOURCE_NAMES:
         count = sum(1 for rel in names if valid_source_file(folder.path, source, rel) is not None)
         print(f"{source}: {count}")
+    failed = sum(
+        1
+        for rel in names
+        if ollama_failed(folder, rel) and valid_source_file(folder.path, "ollama", rel) is None
+    )
+    print(f"ollama failed: {failed}")
     adopted: dict[str, int] = {}
     missing = 0
     published = 0
@@ -716,6 +801,22 @@ def vtt_from_cues(cues: list, texts: list[str]) -> str:
         timing = cue.timing.replace(",", ".")
         blocks.append(f"{timing}\n{spoken}")
     return "\n\n".join(blocks) + "\n"
+
+
+def _stem_snapshot(stem: Path) -> dict[str, bytes]:
+    saved: dict[str, bytes] = {}
+    for suffix in CAPTION_SUFFIXES:
+        path = stem.with_suffix(suffix)
+        if path.is_file():
+            saved[suffix] = path.read_bytes()
+    return saved
+
+
+def _restore_stem(stem: Path, saved: dict[str, bytes]) -> None:
+    _remove_stem(stem)
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    for suffix, data in saved.items():
+        stem.with_suffix(suffix).write_bytes(data)
 
 
 def _remove_stem(stem: Path) -> None:

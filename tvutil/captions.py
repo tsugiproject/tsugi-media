@@ -625,7 +625,7 @@ def finish_written(dest_stem: Path, rules: list[tuple[str, str]]) -> float:
     """
     ollama_s = 0.0
     if ollama_settings() is not None:
-        ollama_s = cleanup_written(dest_stem)
+        ollama_s, _reason = cleanup_written(dest_stem)
         print_replacement_count(replace_written(dest_stem, rules), "after cleanup")
     segment_written(dest_stem)
     return ollama_s

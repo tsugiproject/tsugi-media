@@ -10,6 +10,9 @@ from unittest.mock import patch
 
 from tvutil.catalog import file_sha256, open_folder, videos_in
 from tvutil.sources import (
+    OLLAMA_FAILED_REASON,
+    OLLAMA_FAILED_WHISPER_SHA,
+    OLLAMA_STATUS,
     OLLAMA_WHISPER_SHA,
     SOURCE_SHA,
     adopt_captions,
@@ -289,6 +292,7 @@ class StatusTests(unittest.TestCase):
             self.assertIn("media: 1", text)
             self.assertIn("whisper: 1", text)
             self.assertIn("ollama: 0", text)
+            self.assertIn("ollama failed: 0", text)
             self.assertIn("published: 1", text)
             self.assertIn("adopted whisper: 1", text)
             self.assertIn("missing published: 0", text)
@@ -315,9 +319,8 @@ class OllamaCommandTests(unittest.TestCase):
             opened = open_folder(folder)
             env = {"OLLAMA_MODEL": "qwen3-coder:30b", "OLLAMA_URL": "http://localhost:11434"}
 
-            def fake_enhance(root: Path, rel: str) -> bool:
+            def fake_enhance(root: Path, rel: str) -> None:
                 write_caption(root / "caption-sources" / "ollama" / "clip", OLLAMA_SRT)
-                return True
 
             with patch.dict("os.environ", env, clear=False):
                 with patch("tvutil.sources.ollama_unavailable", return_value=None):
@@ -329,3 +332,165 @@ class OllamaCommandTests(unittest.TestCase):
             ollama = valid_source_file(folder, "ollama", "clip.m4v")
             self.assertIsNotNone(ollama)
             self.assertEqual(opened.entries["clip.m4v"][SOURCE_SHA["ollama"]], file_sha256(ollama))
+
+    def test_unchanged_ollama_cleanup_is_kept_and_skipped_later(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(folder)
+            write_caption(folder / "caption-sources" / "whisper" / "clip", WHISPER_SRT)
+            opened = open_folder(folder)
+            env = {"OLLAMA_MODEL": "qwen3-coder:30b", "OLLAMA_URL": "http://localhost:11434"}
+
+            def fake_cleanup(stem: Path) -> tuple[float, str]:
+                return 0.1, ""
+
+            with patch.dict("os.environ", env, clear=False):
+                with patch("tvutil.sources.ollama_unavailable", return_value=None):
+                    with patch("tvutil.sources.cleanup_written", side_effect=fake_cleanup):
+                        failures, wrote = generate_ollama(opened, only=[], force=False)
+            self.assertEqual(failures, 0)
+            self.assertTrue(wrote)
+            ollama = valid_source_file(folder, "ollama", "clip.m4v")
+            whisper = valid_source_file(folder, "whisper", "clip.m4v")
+            self.assertIsNotNone(ollama)
+            self.assertIsNotNone(whisper)
+            self.assertEqual(ollama.read_text(encoding="utf-8"), whisper.read_text(encoding="utf-8"))
+            self.assertEqual(opened.entries["clip.m4v"][SOURCE_SHA["ollama"]], file_sha256(ollama))
+            self.assertEqual(opened.entries["clip.m4v"][OLLAMA_WHISPER_SHA], file_sha256(whisper))
+            self.assertEqual(
+                ollama_plan(opened, only=[], force=False),
+                [("clip.m4v", "have caption-sources/ollama/clip.vtt")],
+            )
+
+    def test_ollama_failure_reports_the_reason_and_writes_no_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(folder)
+            write_caption(folder / "caption-sources" / "whisper" / "clip", WHISPER_SRT)
+            opened = open_folder(folder)
+            env = {"OLLAMA_MODEL": "qwen3-coder:30b", "OLLAMA_URL": "http://localhost:11434"}
+
+            def fake_cleanup(stem: Path) -> tuple[float, str]:
+                return 0.1, "Ollama truncated the caption cleanup"
+
+            buf = StringIO()
+            with patch.dict("os.environ", env, clear=False):
+                with patch("tvutil.sources.ollama_unavailable", return_value=None):
+                    with patch("tvutil.sources.cleanup_written", side_effect=fake_cleanup):
+                        with patch("sys.stdout", buf):
+                            failures, wrote = generate_ollama(opened, only=[], force=False)
+            self.assertEqual(failures, 1)
+            self.assertTrue(wrote)
+            self.assertIn("fail  clip.m4v  Ollama truncated the caption cleanup", buf.getvalue())
+            self.assertIsNone(valid_source_file(folder, "ollama", "clip.m4v"))
+            self.assertEqual(opened.entries["clip.m4v"][OLLAMA_STATUS], "failed")
+            self.assertEqual(
+                opened.entries["clip.m4v"][OLLAMA_FAILED_REASON],
+                "Ollama truncated the caption cleanup",
+            )
+            whisper = valid_source_file(folder, "whisper", "clip.m4v")
+            self.assertIsNotNone(whisper)
+            self.assertEqual(opened.entries["clip.m4v"][OLLAMA_FAILED_WHISPER_SHA], file_sha256(whisper))
+            self.assertEqual(
+                ollama_plan(opened, only=[], force=False),
+                [("clip.m4v", "failed caption-sources/ollama/clip.vtt  Ollama truncated the caption cleanup")],
+            )
+
+    def test_failed_ollama_is_skipped_unless_forced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(folder)
+            write_caption(folder / "caption-sources" / "whisper" / "clip", WHISPER_SRT)
+            opened = open_folder(folder)
+            whisper = valid_source_file(folder, "whisper", "clip.m4v")
+            self.assertIsNotNone(whisper)
+            opened.entries["clip.m4v"][OLLAMA_STATUS] = "failed"
+            opened.entries["clip.m4v"][OLLAMA_FAILED_REASON] = "Ollama truncated the caption cleanup"
+            opened.entries["clip.m4v"][OLLAMA_FAILED_WHISPER_SHA] = file_sha256(whisper)
+            env = {"OLLAMA_MODEL": "qwen3-coder:30b", "OLLAMA_URL": "http://localhost:11434"}
+
+            def fake_enhance(root: Path, rel: str) -> None:
+                write_caption(root / "caption-sources" / "ollama" / "clip", OLLAMA_SRT)
+
+            buf = StringIO()
+            with patch.dict("os.environ", env, clear=False):
+                with patch("tvutil.sources.ollama_unavailable", return_value=None):
+                    with patch("tvutil.sources.enhance_one", side_effect=fake_enhance) as enhance:
+                        with patch("sys.stdout", buf):
+                            failures, wrote = generate_ollama(opened, only=[], force=False)
+            self.assertEqual(failures, 0)
+            self.assertFalse(wrote)
+            enhance.assert_not_called()
+            self.assertIn("skip  clip.m4v  failed caption-sources/ollama/clip.vtt", buf.getvalue())
+            self.assertIsNone(valid_source_file(folder, "ollama", "clip.m4v"))
+
+            with patch.dict("os.environ", env, clear=False):
+                with patch("tvutil.sources.ollama_unavailable", return_value=None):
+                    with patch("tvutil.sources.enhance_one", side_effect=fake_enhance) as enhance:
+                        failures, wrote = generate_ollama(opened, only=[], force=True)
+            self.assertEqual(failures, 0)
+            self.assertTrue(wrote)
+            enhance.assert_called_once()
+            self.assertIsNotNone(valid_source_file(folder, "ollama", "clip.m4v"))
+            self.assertNotIn(OLLAMA_STATUS, opened.entries["clip.m4v"])
+            self.assertNotIn(OLLAMA_FAILED_REASON, opened.entries["clip.m4v"])
+            self.assertNotIn(OLLAMA_FAILED_WHISPER_SHA, opened.entries["clip.m4v"])
+
+    def test_failed_ollama_retries_when_the_whisper_hash_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(folder)
+            write_caption(folder / "caption-sources" / "whisper" / "clip", WHISPER_SRT)
+            opened = open_folder(folder)
+            whisper = valid_source_file(folder, "whisper", "clip.m4v")
+            self.assertIsNotNone(whisper)
+            opened.entries["clip.m4v"][OLLAMA_STATUS] = "failed"
+            opened.entries["clip.m4v"][OLLAMA_FAILED_WHISPER_SHA] = file_sha256(whisper)
+            write_caption(folder / "caption-sources" / "whisper" / "clip", OLLAMA_SRT)
+            self.assertEqual(
+                ollama_plan(opened, only=[], force=False),
+                [("clip.m4v", "clean -> caption-sources/ollama/clip.vtt  whisper hash changed")],
+            )
+
+    def test_forced_ollama_failure_keeps_the_existing_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(folder)
+            write_caption(folder / "caption-sources" / "whisper" / "clip", WHISPER_SRT)
+            write_caption(folder / "caption-sources" / "ollama" / "clip", OLLAMA_SRT)
+            opened = open_folder(folder)
+            env = {"OLLAMA_MODEL": "qwen3-coder:30b", "OLLAMA_URL": "http://localhost:11434"}
+
+            def fake_cleanup(stem: Path) -> tuple[float, str]:
+                stem.with_suffix(".srt").write_text(WHISPER_SRT, encoding="utf-8")
+                return 0.1, "model did not return valid SRT"
+
+            with patch.dict("os.environ", env, clear=False):
+                with patch("tvutil.sources.ollama_unavailable", return_value=None):
+                    with patch("tvutil.sources.cleanup_written", side_effect=fake_cleanup):
+                        failures, wrote = generate_ollama(opened, only=[], force=True)
+            self.assertEqual(failures, 1)
+            self.assertFalse(wrote)
+            kept = (folder / "caption-sources" / "ollama" / "clip.srt").read_text(encoding="utf-8")
+            self.assertEqual(kept, OLLAMA_SRT)
+            self.assertNotIn(OLLAMA_STATUS, opened.entries["clip.m4v"])
+
+    def test_ollama_source_stays_unreplaced_and_unsegmented(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_collection(folder)
+            write_caption(folder / "caption-sources" / "whisper" / "clip", MINI_SRT)
+            opened = open_folder(folder)
+            env = {"OLLAMA_MODEL": "qwen3-coder:30b", "OLLAMA_URL": "http://localhost:11434"}
+
+            def fake_cleanup(stem: Path) -> tuple[float, str]:
+                return 0.1, ""
+
+            with patch.dict("os.environ", env, clear=False):
+                with patch("tvutil.sources.ollama_unavailable", return_value=None):
+                    with patch("tvutil.sources.cleanup_written", side_effect=fake_cleanup):
+                        failures, _wrote = generate_ollama(opened, only=[], force=False)
+            self.assertEqual(failures, 0)
+            source = (folder / "caption-sources" / "ollama" / "clip.srt").read_text(encoding="utf-8")
+            self.assertIn("Hello from DJ free", source)
+            self.assertNotIn("DJ4E", source)

@@ -624,7 +624,7 @@ class FolderTests(unittest.TestCase):
             stem.with_suffix(".txt").write_text("use a try accept block\n", encoding="utf-8")
             env["OLLAMA_MODEL"] = "qwen3-coder:30b"
             with patch.dict(os.environ, env, clear=True):
-                with patch("tvutil.captions.cleanup_written", return_value=0.0):
+                with patch("tvutil.captions.cleanup_written", return_value=(0.0, "")):
                     finish_written(stem, loaded)
             self.assertIn("try except", stem.with_suffix(".srt").read_text(encoding="utf-8"))
 
