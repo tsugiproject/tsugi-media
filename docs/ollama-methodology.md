@@ -76,7 +76,7 @@ Not every source needs to exist. The generated SRT/VTT/TXT files may vary by sou
 
 Changing vocabulary does not retroactively change an existing Whisper source. Changing the cleanup prompt does not alter an existing Ollama source. Changing replacement rules can immediately improve derived captions from any suitable preserved source.
 
-### Three workflows
+### Four workflows
 
 #### Workflow 1: developing a course with Ollama
 
@@ -98,7 +98,17 @@ Where Rev is available, publish patched Whisper captions as soon as practical. S
 
 Apply the reviewed replacement configuration to the selected Rev source to produce a revised publication, and feed the improved configuration into future Whisper runs. This permits continuous improvement without running Ollama routinely. If Rev is delivered by Kaltura, distinguish that track from an automatic Kaltura caption. The choice of source should depend on provenance, the quality of the transcript and the accessibility requirements of the course.
 
-In all three workflows, the patch represents applying deterministic replacements and repairing caption segmentation. Only the derived publication changes; preserve the original sources and record the configuration revisions in Git.
+In the first three workflows, the Tsugi Media patch represents applying deterministic replacements and repairing caption segmentation. Only the derived publication changes; preserve the original sources and record the configuration revisions in Git.
+
+#### Workflow 4: publishing and generating captions in Tsugi Video
+
+![Tsugi Video caption production: prepared WebVTT captions are used as supplied. Otherwise, the server extracts audio from the video, runs Whisper using the course vocabulary where supported, and applies course replacement rules. Both paths produce the published WebVTT caption track served alongside the HLS video.](images/tsugi-video-caption-pipeline.png)
+
+Tsugi Video supports both a fully prepared course and a simpler server-side workflow. For a course uploaded with final WebVTT captions from Tsugi Media (including captions derived from Whisper, Ollama, or Rev), Tsugi Video uses the prepared file as supplied. It does not run Whisper or apply the replacement rules again.
+
+If captions are enabled and no prepared caption file is available, the server extracts audio, runs Whisper, and applies the supplied course replacement rules to the resulting WebVTT text without changing the cue timings. The course vocabulary can be passed as a Whisper prompt when the installed Whisper CLI supports it. No Ollama pass is necessary on the production server. This lets instructors begin with automatic server-side captions while retaining the option to refine the course configuration and produce better captions offline.
+
+A later upload or collection scan can replace the published captions for a video owned by that collection without re-encoding the video. The production server is therefore a deployment destination, not the research repository: retain caption sources and configuration history in the Tsugi Media Git repository, and deploy only the selected final captions. See the [Tsugi Video repository](https://github.com/tsugiproject/tsugi-video/tree/aa1e6ae) for the documented media import and worker behavior.
 
 ## 3. Prepare a course and a baseline
 
