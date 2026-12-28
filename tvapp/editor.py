@@ -113,6 +113,7 @@ class DetailsEditor(QWidget):
     delete_file_requested = Signal()
     metadata_requested = Signal()
     captions_requested = Signal()
+    preview_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -272,11 +273,14 @@ class DetailsEditor(QWidget):
         self._metadata_button.clicked.connect(self.metadata_requested.emit)
         self._captions_button = QPushButton("Generate Captions")
         self._captions_button.clicked.connect(self.captions_requested.emit)
+        self._preview_button = QPushButton("Preview")
+        self._preview_button.clicked.connect(self.preview_requested.emit)
         self._delete_file_button = QPushButton("Delete File…")
         self._delete_file_button.clicked.connect(self.delete_file_requested.emit)
         action_layout.addWidget(self._unarchive_button)
         action_layout.addWidget(self._replace_button)
         action_layout.addWidget(self._metadata_button)
+        action_layout.addWidget(self._preview_button)
         action_layout.addWidget(self._captions_button)
         action_layout.addWidget(self._archive_button)
         action_layout.addWidget(self._delete_file_button)
@@ -412,6 +416,7 @@ class DetailsEditor(QWidget):
         self._replace_button.setText("Add Video…" if missing_slot else "Replace Video…")
         self._replace_button.setVisible((video_exists and in_manifest) or missing_slot)
         self._metadata_button.setVisible(video_exists and in_manifest)
+        self._preview_button.setVisible(video_exists)
         self._captions_button.setVisible(video_exists and in_manifest)
         if rel not in self._collection.folder.entries:
             self._clear_entry(keep_path=True)
@@ -420,6 +425,7 @@ class DetailsEditor(QWidget):
             self._unarchive_button.setVisible(False)
             self._replace_button.setVisible(False)
             self._metadata_button.setVisible(False)
+            self._preview_button.setVisible(video_exists)
             self._captions_button.setVisible(False)
             self._show_mode(MODE_ITEM)
             self._loading = False

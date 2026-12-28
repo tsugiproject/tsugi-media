@@ -74,6 +74,8 @@ from tvutil.collection import (
 from tvapp.qt_bootstrap import theme_colors
 from tvapp.editor import DetailsEditor
 from tvapp.manual import ABOUT_TITLE, ManualDialog, about_text
+from tvapp.preview_server import PreviewServer
+from tvutil.preview import preview_url
 from tvutil.catalog import title_clock
 from tvutil.describe import caption_hash_stale, drafts_broken, drafts_complete
 
@@ -112,6 +114,7 @@ class MainWindow(QMainWindow):
         self._job_rows: list[MediaItem] | None = None
         self._job_collection: Collection | None = None
         self._help: ManualDialog | None = None
+        self._preview = PreviewServer()
         self._filling = False
         self._expanded: set[str] = set()
         self._expansion_known = False
@@ -183,6 +186,10 @@ class MainWindow(QMainWindow):
         self.act_make_captions = QAction("Generate Captions", self)
         self.act_make_captions.triggered.connect(self.make_selected_captions)
 
+        self.act_preview = QAction("Preview", self)
+        self.act_preview.setToolTip("Open a browser preview of this video and its caption sources")
+        self.act_preview.triggered.connect(self.preview_video)
+
         self.act_play = QAction("Play Video", self)
         self.act_play.triggered.connect(self.play_video)
 
@@ -244,6 +251,7 @@ class MainWindow(QMainWindow):
         media_menu.addAction(self.act_make_captions)
         media_menu.addAction(self.act_archive)
         media_menu.addSeparator()
+        media_menu.addAction(self.act_preview)
         media_menu.addAction(self.act_play)
         media_menu.addAction(self.act_caption)
         media_menu.addAction(self.act_reveal)
@@ -332,6 +340,7 @@ class MainWindow(QMainWindow):
         self.editor.replace_requested.connect(self.replace_selected)
         self.editor.metadata_requested.connect(self.refresh_selected_metadata)
         self.editor.captions_requested.connect(self.make_selected_captions)
+        self.editor.preview_requested.connect(self.preview_video)
         self.editor.add_folder_requested.connect(self.add_folder_selected)
         self.editor.add_file_requested.connect(self.add_file_selected)
         self.editor.delete_folder_requested.connect(self.delete_folder_selected)
@@ -381,6 +390,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("splitter", self.splitter.saveState())
         if self.collection is not None:
             self.settings.setValue("last", str(self.collection.path))
+        self._preview.stop()
         event.accept()
 
     def open_last_collection(self) -> None:
@@ -1000,6 +1010,23 @@ class MainWindow(QMainWindow):
         label = f"Generating captions for {rel}…"
         self._start_job(label, work)
 
+    def preview_video(self) -> None:
+        path = self._selected_file(video_path)
+        if path is None:
+            return
+        if not path.is_file():
+            QMessageBox.warning(self, "Missing video", f"{path} is not in the folder.")
+            return
+        assert self.collection is not None
+        item = self._current_item()
+        assert item is not None
+        try:
+            origin = self._preview.ensure(self.collection.path)
+        except OSError as exc:
+            QMessageBox.warning(self, "Preview", f"Could not start the preview server: {exc}")
+            return
+        QDesktopServices.openUrl(QUrl(origin + preview_url(item.rel)))
+
     def play_video(self) -> None:
         path = self._selected_file(video_path)
         if path is None:
@@ -1309,6 +1336,7 @@ class MainWindow(QMainWindow):
 
     def _context_menu(self, pos) -> None:
         menu = QMenu(self)
+        menu.addAction(self.act_preview)
         menu.addAction(self.act_play)
         menu.addAction(self.act_caption)
         menu.addAction(self.act_reveal)
@@ -1562,6 +1590,7 @@ class MainWindow(QMainWindow):
         self.act_validate.setEnabled(has_collection and not busy)
         self.act_add_all.setEnabled(has_collection and not busy)
         self._update_archive_actions()
+        self.act_preview.setEnabled(has_collection)
         self.act_play.setEnabled(has_collection)
         self.act_caption.setEnabled(has_collection)
         self.act_reveal.setEnabled(has_collection)
