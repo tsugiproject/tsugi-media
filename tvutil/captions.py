@@ -199,6 +199,18 @@ def video_seconds(folder: Folder, rel: str) -> int | None:
     return probe_duration(folder.path / rel)
 
 
+def caption_end_seconds(path: Path) -> float | None:
+    """End time of the last cue in an SRT or WebVTT file."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        cues = parse_vtt(text) if path.suffix.lower() == ".vtt" else parse_srt(text)
+    except (OSError, ValueError):
+        return None
+    if not cues:
+        return None
+    return _timing_end(cues[-1].timing)
+
+
 def stored_caption_size(folder: Folder, rel: str) -> int | None:
     """Byte size of the media file when its caption was made, if we stored one."""
     raw = folder.entries.get(rel) if isinstance(folder.entries, dict) else None

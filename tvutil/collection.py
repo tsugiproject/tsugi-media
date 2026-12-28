@@ -16,7 +16,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from tvutil.cleanup import ollama_settings
+from tvutil.captions import caption_end_seconds, video_seconds
 from tvutil.describe import caption_hash_stale, describe, drafts_broken
 from tvutil.sources import (
     SOURCE_NAMES,
@@ -24,11 +24,13 @@ from tvutil.sources import (
     adopt_captions,
     adopt_plan,
     adopt_whisper_hashes,
-    generate_ollama,
     generate_whisper,
     published_exists,
+    published_stem,
     source_sidecars,
     source_stem,
+    stored_caption_by,
+    valid_source_file,
     video_stem,
     whisper_plan,
 )
@@ -153,6 +155,22 @@ class ArchiveMove:
     day: str
     video: Path
     captions: list[Path]
+
+
+HUMAN_CAPTION_SOURCES = ("rev", "kaltura")
+CAPTION_END_SLACK = 2
+CAPTION_TRAIL_SECONDS = 20
+
+
+@dataclass
+class HumanCaptionCheck:
+    """Kaltura or Rev captions that Generate Captions would overwrite."""
+
+    source: str
+    video_seconds: int | None
+    caption_seconds: float | None
+    matches: bool
+    published: bool
 
 
 @dataclass
@@ -1069,13 +1087,67 @@ def refresh_metadata(collection: Collection, rel: str) -> list[str]:
     return apply_meta(collection.folder, only=[rel], everything=True)
 
 
-def make_captions(collection: Collection, rel: str, *, force: bool = False) -> str:
-    """Generate source captions, adopt them, then draft AI title, description, and tags.
+def caption_duration_matches(video_s: int | None, caption_s: float | None) -> bool:
+    """True when the caption timeline looks like it belongs to this video.
 
-    Uses the same Whisper, optional Ollama, adopt, and llama.cpp path as the
-    caption commands. Existing title, description, and tags stay put; the new
-    draft goes to ``title_ai``, ``description_ai``, and ``tags_ai`` unless those
-    catalog fields are blank.
+    Captions often end a few seconds before the video. A last cue more than
+    ``CAPTION_TRAIL_SECONDS`` before the end, or more than
+    ``CAPTION_END_SLACK`` past it, is treated as a different recording.
+    """
+    if video_s is None or caption_s is None:
+        return False
+    caption_i = int(round(caption_s))
+    if caption_i > video_s + CAPTION_END_SLACK:
+        return False
+    return video_s - caption_i <= CAPTION_TRAIL_SECONDS
+
+
+def human_caption_check(collection: Collection, rel: str) -> HumanCaptionCheck | None:
+    """Return Kaltura or Rev captions that currently cover this video, if any.
+
+    Published ``caption_by`` wins. When nothing is published yet, a Rev or
+    Kaltura source is enough to ask before Whisper overwrite.
+    """
+    published = published_exists(collection.path, rel)
+    by = stored_caption_by(collection.folder, rel)
+    source = ""
+    path: Path | None = None
+    if published and by in HUMAN_CAPTION_SOURCES:
+        source = by
+        stem = published_stem(collection.path, rel)
+        for suffix in (".vtt", ".srt"):
+            candidate = stem.with_suffix(suffix)
+            if candidate.is_file():
+                path = candidate
+                break
+    if path is None and (not published or by not in ("whisper", "ollama")):
+        for name in HUMAN_CAPTION_SOURCES:
+            candidate = valid_source_file(collection.path, name, rel)
+            if candidate is not None:
+                source = name
+                path = candidate
+                break
+    if not source or path is None:
+        return None
+    video_s = video_seconds(collection.folder, rel)
+    caption_s = caption_end_seconds(path)
+    return HumanCaptionCheck(
+        source=source,
+        video_seconds=video_s,
+        caption_seconds=caption_s,
+        matches=caption_duration_matches(video_s, caption_s),
+        published=published and by == source,
+    )
+
+
+def make_captions(collection: Collection, rel: str, *, force: bool = False) -> str:
+    """Transcribe with Whisper, publish replacements into captions/, then draft AI text.
+
+    The desktop captions button writes a Whisper source, applies the collection
+    replacement rules, and publishes ``captions/``. It does not run Ollama.
+    Existing title, description, and tags stay put; the new draft goes to
+    ``title_ai``, ``description_ai``, and ``tags_ai`` unless those catalog
+    fields are blank.
     """
     if not (collection.path / rel).is_file():
         raise CaptionError(f"{rel} is not in the folder")
@@ -1093,23 +1165,20 @@ def make_captions(collection: Collection, rel: str, *, force: bool = False) -> s
                 raise CaptionError(f"captions were not written for {rel}")
         else:
             adopt_whisper_hashes(collection.folder, only=[rel])
-        if ollama_settings() is not None:
-            generate_ollama(collection.folder, only=[rel], force=force)
-        adopt_rows = adopt_plan(collection.folder, only=[rel], force=force, source=None)
+        adopt_rows = adopt_plan(collection.folder, only=[rel], force=force, source="whisper")
         need_adopt = force or any(
             state.startswith(("adopt ", "replace ")) for _name, state in adopt_rows
         )
         if need_adopt:
-            _code, wrote = adopt_captions(
+            adopt_captions(
                 collection.folder,
                 apply=True,
                 only=[rel],
                 force=force,
-                source=None,
+                source="whisper",
             )
-            if wrote or is_dirty(collection):
-                save_collection(collection)
-        elif is_dirty(collection):
+        _accept_progress_save(collection)
+        if is_dirty(collection):
             save_collection(collection)
     except SystemExit as exc:
         raise CaptionError(str(exc)) from exc
@@ -1149,7 +1218,8 @@ def generate_ai_text(collection: Collection, rel: str, *, force: bool = False) -
         )
     except SystemExit as exc:
         raise DescribeError(str(exc)) from exc
-    if wrote:
+    _accept_progress_save(collection)
+    if wrote or is_dirty(collection):
         save_collection(collection)
     if failures:
         raise DescribeError(f"AI text was not written for {rel}")
@@ -1471,6 +1541,25 @@ def _ensure_unchanged(collection: Collection) -> None:
     digest, mtime = _disk_stamp(collection.yaml_path)
     if digest != collection.disk_digest or mtime != collection.disk_mtime_ns:
         raise ManifestConflict(f"{collection.yaml_path} changed on disk after it was opened")
+
+
+def _accept_progress_save(collection: Collection) -> None:
+    """Treat a caption-tool write of media.yaml as the collection's saved copy."""
+    digest, mtime = _disk_stamp(collection.yaml_path)
+    if digest == collection.disk_digest and mtime == collection.disk_mtime_ns:
+        return
+    if not collection.yaml_path.is_file():
+        return
+    try:
+        preamble, doc = load_file(collection.yaml_path)
+    except (OSError, YamlError):
+        return
+    if dumps(preamble, doc) != _dump(collection.folder):
+        return
+    collection.saved_text = _dump(collection.folder)
+    collection.disk_digest = digest
+    collection.disk_mtime_ns = mtime
+    collection.folder.exists = True
 
 
 def _display(value: Any) -> str:

@@ -786,3 +786,56 @@ class FolderFileActionTests(unittest.TestCase):
             self.assertTrue((folder / "media.yaml").is_file())
             self.assertEqual(window.statusBar().currentMessage(), f"Opened {folder.resolve()}")
             window.close()
+
+    def test_generate_captions_asks_before_overwriting_kaltura(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from tvapp.qt_bootstrap import apply_theme
+        from tvapp.window import MainWindow
+
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        apply_theme(app)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "week").mkdir()
+            (folder / "week" / "intro.m4v").write_bytes(b"not a video")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  week/intro.m4v:\n"
+                "    title: Intro\n"
+                "    size: 11\n"
+                "    duration: 12\n"
+                "    caption_by: kaltura\n"
+                "    caption_media_size: 11\n",
+                encoding="utf-8",
+            )
+            captions = folder / "captions" / "week"
+            captions.mkdir(parents=True)
+            (captions / "intro.vtt").write_text(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:10.000\nHello from Kaltura\n",
+                encoding="utf-8",
+            )
+            (captions / "intro.srt").write_text(
+                "1\n00:00:00,000 --> 00:00:10,000\nHello from Kaltura\n",
+                encoding="utf-8",
+            )
+            (captions / "intro.txt").write_text("Hello from Kaltura\n", encoding="utf-8")
+            window = MainWindow()
+            window.open_path(folder, remember=False)
+            _wait_for_job(window, app)
+            window._select_rel("week/intro.m4v")
+            asked: list[str] = []
+
+            def refuse(_title: str, text: str) -> bool:
+                asked.append(text)
+                return False
+
+            with patch.object(window, "_ask", side_effect=refuse):
+                window.make_selected_captions()
+            self.assertEqual(len(asked), 1)
+            self.assertIn("currently come from Kaltura", asked[0])
+            self.assertIn("appear to belong to this recording", asked[0])
+            self.assertIn("overwrite captions/", asked[0])
+            window.close()

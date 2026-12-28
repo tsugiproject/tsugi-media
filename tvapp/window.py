@@ -58,6 +58,7 @@ from tvutil.collection import (
     discovered_files,
     inventory,
     is_dirty,
+    human_caption_check,
     make_captions,
     missing_files,
     open_collection,
@@ -73,6 +74,7 @@ from tvutil.collection import (
 from tvapp.qt_bootstrap import theme_colors
 from tvapp.editor import DetailsEditor
 from tvapp.manual import ABOUT_TITLE, ManualDialog, about_text
+from tvutil.catalog import title_clock
 from tvutil.describe import caption_hash_stale, drafts_broken, drafts_complete
 
 COLUMNS = ("Name", "Key", "Title", "Duration", "Video", "Captions", "In manifest", "Status")
@@ -924,39 +926,71 @@ class MainWindow(QMainWindow):
         force = captions_ready and drafts_ready
         batch = (
             "To generate captions for every video that needs them, run "
-            "tv captions whisper --apply, then tv captions adopt --apply in a terminal."
+            "tv captions whisper --apply, then tv captions adopt --source whisper --apply "
+            "in a terminal. The desktop app does not run Ollama."
         )
-        if force and not self._ask(
-            "Generate captions",
-            f"{rel} already has captions and AI drafts. Transcribe it again with Whisper "
-            f"and draft the AI title, description, and tags from the new transcript?\n\n{batch}",
-        ):
-            return
-        if captions_ready and not drafts_ready:
-            broken = isinstance(entry, dict) and drafts_broken(entry)
-            stale = isinstance(entry, dict) and caption_hash_stale(self.collection.folder, rel, entry)
-            if broken:
+        human = human_caption_check(self.collection, rel)
+        if human is not None:
+            label = "Rev" if human.source == "rev" else "Kaltura"
+            video_clock = (
+                title_clock(human.video_seconds) if human.video_seconds is not None else "unknown"
+            )
+            caption_clock = (
+                title_clock(int(round(human.caption_seconds)))
+                if human.caption_seconds is not None
+                else "unknown"
+            )
+            if human.matches:
                 prompt = (
-                    f"The AI draft for {rel} is broken. Draft it again from the caption transcript?\n\n{batch}"
-                )
-            elif stale:
-                prompt = (
-                    f"The caption transcript for {rel} changed since the AI draft. "
-                    f"Draft the AI title, description, and tags again?\n\n{batch}"
+                    f"The captions for {rel} currently come from {label}. "
+                    f"This video is {video_clock} and those captions run to {caption_clock}, "
+                    f"so they appear to belong to this recording.\n\n"
+                    f"Generate new Whisper captions and overwrite captions/?\n\n{batch}"
                 )
             else:
                 prompt = (
-                    f"{rel} already has captions. Draft the AI title, description, and tags "
-                    f"from the transcript?\n\n{batch}"
+                    f"The captions for {rel} currently come from {label}, "
+                    f"but the durations do not match. This video is {video_clock} "
+                    f"and those captions run to {caption_clock}.\n\n"
+                    f"Generate new Whisper captions and overwrite captions/?\n\n{batch}"
                 )
             if not self._ask("Generate captions", prompt):
                 return
-        elif not captions_ready and not self._ask(
-            "Generate captions",
-            f"Transcribe {rel} with Whisper, then draft the AI title, description, and tags? "
-            f"This can take a few minutes.\n\n{batch}",
-        ):
-            return
+            force = True
+        else:
+            if force and not self._ask(
+                "Generate captions",
+                f"{rel} already has captions and AI drafts. Transcribe it again with Whisper, "
+                f"apply replacements into captions/, and draft the AI title, description, "
+                f"and tags from the new transcript?\n\n{batch}",
+            ):
+                return
+            if captions_ready and not drafts_ready:
+                broken = isinstance(entry, dict) and drafts_broken(entry)
+                stale = isinstance(entry, dict) and caption_hash_stale(self.collection.folder, rel, entry)
+                if broken:
+                    prompt = (
+                        f"The AI draft for {rel} is broken. Draft it again from the caption transcript?\n\n{batch}"
+                    )
+                elif stale:
+                    prompt = (
+                        f"The caption transcript for {rel} changed since the AI draft. "
+                        f"Draft the AI title, description, and tags again?\n\n{batch}"
+                    )
+                else:
+                    prompt = (
+                        f"{rel} already has captions. Draft the AI title, description, and tags "
+                        f"from the transcript?\n\n{batch}"
+                    )
+                if not self._ask("Generate captions", prompt):
+                    return
+            elif not captions_ready and not self._ask(
+                "Generate captions",
+                f"Transcribe {rel} with Whisper, apply replacements into captions/, "
+                f"then draft the AI title, description, and tags? "
+                f"This can take a few minutes.\n\n{batch}",
+            ):
+                return
 
         def work() -> str:
             assert self.collection is not None

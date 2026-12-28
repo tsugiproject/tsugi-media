@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from datetime import date
 
@@ -38,6 +39,8 @@ from tvutil.collection import (
     is_dirty,
     missing_files,
     open_collection,
+    caption_duration_matches,
+    human_caption_check,
     make_captions,
     refresh_metadata,
     save_collection,
@@ -727,6 +730,117 @@ class ArchiveTests(unittest.TestCase):
                 make_captions(collection, "missing.m4v")
             self.assertIn("missing.m4v", str(raised.exception))
             self.assertEqual(collection.folder.entries["missing.m4v"]["title"], "Gone")
+
+    def test_make_captions_publishes_whisper_replacements_and_skips_ollama(self) -> None:
+        whisper_srt = "1\n00:00:00,000 --> 00:00:02,000\nHello from DJ free\n"
+        kaltura_srt = "1\n00:00:00,000 --> 00:00:02,000\nHello from Kaltura\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "week").mkdir()
+            (folder / "week" / "intro.m4v").write_bytes(b"not a video")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  week/intro.m4v:\n"
+                "    title: Intro\n"
+                "    size: 11\n",
+                encoding="utf-8",
+            )
+            whisper = folder / "whisper"
+            whisper.mkdir()
+            (whisper / "sample-captions-replacements.txt").write_text(
+                "DJ free => DJ4E\n",
+                encoding="utf-8",
+            )
+            kaltura = folder / "caption-sources" / "kaltura" / "week"
+            kaltura.mkdir(parents=True)
+            (kaltura / "intro.srt").write_text(kaltura_srt, encoding="utf-8")
+            collection = open_collection(folder)
+
+            def fake_whisper(opened, *, only, force):
+                dest = folder / "caption-sources" / "whisper" / "week"
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / "intro.srt").write_text(whisper_srt, encoding="utf-8")
+                (dest / "intro.vtt").write_text(
+                    "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello from DJ free\n",
+                    encoding="utf-8",
+                )
+                (dest / "intro.txt").write_text("Hello from DJ free\n", encoding="utf-8")
+                return 0, True
+
+            env = {"OLLAMA_MODEL": "qwen3-coder:30b", "OLLAMA_URL": "http://localhost:11434"}
+            with patch.dict("os.environ", env, clear=False):
+                with patch("tvutil.collection.generate_whisper", side_effect=fake_whisper):
+                    with patch("tvutil.sources.generate_ollama") as ollama:
+                        with patch("tvutil.collection.generate_ai_text", return_value="Intro"):
+                            caption = make_captions(collection, "week/intro.m4v")
+            ollama.assert_not_called()
+            published = Path(caption)
+            self.assertTrue(published.is_file())
+            self.assertIn("Hello from DJ4E", published.read_text(encoding="utf-8"))
+            self.assertNotIn("Kaltura", published.read_text(encoding="utf-8"))
+            self.assertTrue((folder / "caption-sources" / "whisper" / "week" / "intro.srt").is_file())
+            self.assertFalse((folder / "caption-sources" / "ollama").exists())
+            saved = open_collection(folder)
+            self.assertEqual(saved.folder.entries["week/intro.m4v"]["caption_by"], "whisper")
+
+    def test_human_caption_check_matches_kaltura_duration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "week").mkdir()
+            (folder / "week" / "intro.m4v").write_bytes(b"not a video")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  week/intro.m4v:\n"
+                "    title: Intro\n"
+                "    size: 11\n"
+                "    duration: 12\n"
+                "    caption_by: kaltura\n",
+                encoding="utf-8",
+            )
+            captions = folder / "captions" / "week"
+            captions.mkdir(parents=True)
+            (captions / "intro.vtt").write_text(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:10.000\nHello from Kaltura\n",
+                encoding="utf-8",
+            )
+            collection = open_collection(folder)
+            check = human_caption_check(collection, "week/intro.m4v")
+            self.assertIsNotNone(check)
+            assert check is not None
+            self.assertEqual(check.source, "kaltura")
+            self.assertTrue(check.matches)
+            self.assertTrue(check.published)
+            self.assertTrue(caption_duration_matches(12, 10.0))
+            self.assertFalse(caption_duration_matches(40, 10.0))
+
+    def test_human_caption_check_ignores_whisper_published_captions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "week").mkdir()
+            (folder / "week" / "intro.m4v").write_bytes(b"not a video")
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  week/intro.m4v:\n"
+                "    title: Intro\n"
+                "    size: 11\n"
+                "    duration: 12\n"
+                "    caption_by: whisper\n",
+                encoding="utf-8",
+            )
+            captions = folder / "captions" / "week"
+            captions.mkdir(parents=True)
+            (captions / "intro.vtt").write_text(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:10.000\nHello from Whisper\n",
+                encoding="utf-8",
+            )
+            kaltura = folder / "caption-sources" / "kaltura" / "week"
+            kaltura.mkdir(parents=True)
+            (kaltura / "intro.srt").write_text(
+                "1\n00:00:00,000 --> 00:00:10,000\nHello from Kaltura\n",
+                encoding="utf-8",
+            )
+            collection = open_collection(folder)
+            self.assertIsNone(human_caption_check(collection, "week/intro.m4v"))
 
     def test_add_folder_and_file_then_delete_them(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
