@@ -47,12 +47,13 @@ MODE_ITEM = "item"
 LONG_ENTRY_FIELDS = ("title_ai", "tags", "tags_ai", "sha256")
 AI_HELP = (
     "Title, description, and tags are the fields Tsugi Video uses. "
-    "The words are not rewritten automatically. A duration already at the "
+    "A filename title is replaced by the first AI title. After that, the "
+    "title words are not rewritten automatically. A duration already at the "
     "end of the title or AI title is updated when the video file is replaced "
     "or its length is read again.\n\n"
     "Generate Captions writes the caption files, then drafts AI title, AI description, "
-    "and AI tags from the transcript. Copy and paste between the AI fields and the "
-    "regular fields, then Save."
+    "and AI tags from the transcript. Copy and paste description and tags from the "
+    "AI fields, then Save."
 )
 ITEM_LEAD_FIELDS = (
     ("title", "title"),

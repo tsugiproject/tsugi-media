@@ -778,12 +778,18 @@ def add_missing(folder: Folder, *, hint: str | None) -> list[str]:
     return notes
 
 
-def new_entry(path: Path, rel: str) -> dict[str, Any]:
-    """Catalog fields for a video that is being added to the collection."""
-    seconds, created = probe_format(path)
+def default_title(rel: str, seconds: int | None) -> str:
+    """Filename stem used when a video is first added to the catalog."""
     title = Path(rel).stem
     if seconds is not None:
         title = f"{title} ({title_clock(seconds)})"
+    return title
+
+
+def new_entry(path: Path, rel: str) -> dict[str, Any]:
+    """Catalog fields for a video that is being added to the collection."""
+    seconds, created = probe_format(path)
+    title = default_title(rel, seconds)
     entry: dict[str, Any] = {
         "logical_key": logical_key_from_path(rel),
         "title": title,

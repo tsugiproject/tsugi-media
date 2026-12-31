@@ -3,8 +3,11 @@
 Reads captions/<same-path>.txt, whatever is currently published there.
 `tv describe --apply` runs this draft. `tv all --apply` can run it after captions.
 llama.cpp (`llama-cli --single-turn`) writes the words from a local GGUF file.
-A blank title and description are filled in. If either is already set, those
-stay put and the draft is stored as `title_ai` and `description_ai`.
+A blank title and description are filled in. The filename title written
+when a video is first added counts as blank. That first AI title is copied
+into `title` once. After `title` has real words, later drafts leave it
+alone and the new draft is stored as `title_ai`. If description is already
+set, it stays put and the draft is stored as `description_ai`.
 A blank tags field is filled. Tags that are already set stay put, and the
 draft is stored as `tags_ai`. After a successful draft, `ai_caption_sha256`
 records the transcript that was used. A later run drafts again when that
@@ -91,6 +94,11 @@ def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str
         if stored != current:
             rows.append((rel, f"draft from {transcript_rel(rel)}  caption hash changed"))
             continue
+        if title_unset(rel, entry) and text_of(entry.get("title_ai")) and not draft_broken(
+            text_of(entry.get("title_ai"))
+        ):
+            rows.append((rel, "adopt title"))
+            continue
         rows.append((rel, "have drafts"))
     return rows
 
@@ -126,10 +134,21 @@ def describe(
         if state == "adopt hash":
             entry = entry_map(folder.entries[rel], rel)
             entry[AI_CAPTION_SHA] = file_sha256(transcript_path)
+            took_title = take_ai_title(rel, entry)
             folder.entries[rel] = entry
             wrote += 1
             save_progress(folder)
             print(f"adopt  {rel}  {AI_CAPTION_SHA}")
+            if took_title:
+                print(f"      title  {entry['title']}")
+            continue
+        if state == "adopt title":
+            entry = entry_map(folder.entries[rel], rel)
+            if take_ai_title(rel, entry):
+                folder.entries[rel] = entry
+                wrote += 1
+                save_progress(folder)
+                print(f"adopt  {rel}  title  {entry['title']}")
             continue
         if not state.startswith("draft "):
             print(f"skip  {rel}  {state}")
@@ -153,7 +172,9 @@ def describe(
             continue
         llama_s = time.monotonic() - started
         entry = entry_map(folder.entries[rel], rel)
-        placed = assign_draft(entry, title, description, prefix=ai_title_prefix(folder, rel))
+        placed = assign_draft(
+            entry, title, description, prefix=ai_title_prefix(folder, rel), rel=rel
+        )
         tag_field = assign_tags(entry, tags, text_of(folder.doc.get("extra_tags")))
         entry[AI_CAPTION_SHA] = file_sha256(transcript_path)
         folder.entries[rel] = entry
@@ -170,6 +191,31 @@ def describe(
 
 def catalog_blank(entry: dict) -> bool:
     return text_of(entry.get("title")) == "" and text_of(entry.get("description")) == ""
+
+
+def title_unset(rel: str, entry: dict) -> bool:
+    """True when title is blank or still the filename title from init."""
+    current = text_of(entry.get("title"))
+    if not current:
+        return True
+    if not rel:
+        return False
+    return bare_title(current) == Path(rel).stem
+
+
+def take_ai_title(rel: str, entry: dict) -> bool:
+    """Copy title_ai into title when the catalog title is still unset.
+
+    Returns True when title was written. A later draft leaves a real title
+    alone.
+    """
+    if not title_unset(rel, entry):
+        return False
+    drafted = text_of(entry.get("title_ai"))
+    if not drafted or draft_broken(drafted):
+        return False
+    entry["title"] = drafted
+    return True
 
 
 def drafts_complete(entry: dict) -> bool:
@@ -285,7 +331,9 @@ def _entry_folder(rel: str) -> str:
     return "" if parent == "." else parent
 
 
-def assign_draft(entry: dict, title: str, description: str, *, prefix: str = "") -> str:
+def assign_draft(
+    entry: dict, title: str, description: str, *, prefix: str = "", rel: str = ""
+) -> str:
     """Store the draft. Returns ``title`` or ``title_ai``, the field that received it."""
     clocked = with_clock(with_prefix(bare_title(title), prefix), entry)
     body = description.strip() + "\n"
@@ -295,6 +343,8 @@ def assign_draft(entry: dict, title: str, description: str, *, prefix: str = "")
         return "title"
     entry["title_ai"] = clocked
     entry["description_ai"] = body
+    if take_ai_title(rel, entry):
+        return "title"
     return "title_ai"
 
 
