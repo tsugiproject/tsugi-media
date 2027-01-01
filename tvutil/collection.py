@@ -1145,10 +1145,10 @@ def make_captions(collection: Collection, rel: str, *, force: bool = False) -> s
 
     The desktop captions button writes a Whisper source, applies the collection
     replacement rules, and publishes ``captions/``. It does not run Ollama.
-    A filename title from init is filled from the first AI title. After
-    that, existing title, description, and tags stay put; the new draft
-    goes to ``title_ai``, ``description_ai``, and ``tags_ai`` unless those
-    catalog fields are blank.
+    The first AI draft fills a blank title, description, and tags. A
+    filename title from init counts as blank. After that, existing title,
+    description, and tags stay put; the new draft goes to ``title_ai``,
+    ``description_ai``, and ``tags_ai``.
     """
     if not (collection.path / rel).is_file():
         raise CaptionError(f"{rel} is not in the folder")
@@ -1197,10 +1197,10 @@ def generate_ai_text(collection: Collection, rel: str, *, force: bool = False) -
     """Draft title, description, and tags from the caption transcript.
 
     Uses the same llama.cpp path as ``tv describe --apply``.
-    A filename title from init is filled from the first AI title. After
-    that, existing title, description, and tags stay put; the new draft
-    goes to ``title_ai``, ``description_ai``, and ``tags_ai`` unless those
-    catalog fields are blank. A finished draft is left alone unless ``force`` is set
+    The first AI draft fills a blank title, description, and tags. A
+    filename title from init counts as blank. After that, existing title,
+    description, and tags stay put; the new draft goes to ``title_ai``,
+    ``description_ai``, and ``tags_ai``. A finished draft is left alone unless ``force`` is set
     or the caption hash changed.
     """
     if rel not in collection.folder.entries:

@@ -3,17 +3,15 @@
 Reads captions/<same-path>.txt, whatever is currently published there.
 `tv describe --apply` runs this draft. `tv all --apply` can run it after captions.
 llama.cpp (`llama-cli --single-turn`) writes the words from a local GGUF file.
-A blank title and description are filled in. The filename title written
-when a video is first added counts as blank. That first AI title is copied
-into `title` once. After `title` has real words, later drafts leave it
-alone and the new draft is stored as `title_ai`. If description is already
-set, it stays put and the draft is stored as `description_ai`.
-A blank tags field is filled. Tags that are already set stay put, and the
-draft is stored as `tags_ai`. After a successful draft, `ai_caption_sha256`
-records the transcript that was used. A later run drafts again when that
-hash no longer matches `captions/<same-path>.txt`. A finished draft with no
-stored hash is adopted: the current hash is written and the text is left
-alone.
+A blank title, description, and tags are filled in. The filename title
+written when a video is first added counts as a blank title. That first
+AI draft is copied into the empty catalog fields once. After those fields
+have real words, later drafts leave them alone and the new draft is stored
+as `title_ai`, `description_ai`, and `tags_ai`. After a successful draft,
+`ai_caption_sha256` records the transcript that was used. A later run
+drafts again when that hash no longer matches `captions/<same-path>.txt`.
+A finished draft with no stored hash is adopted: the current hash is
+written, and a blank title or description is filled from that draft.
 """
 
 from __future__ import annotations
@@ -94,10 +92,9 @@ def plan(folder: Folder, *, only: list[str], force: bool) -> list[tuple[str, str
         if stored != current:
             rows.append((rel, f"draft from {transcript_rel(rel)}  caption hash changed"))
             continue
-        if title_unset(rel, entry) and text_of(entry.get("title_ai")) and not draft_broken(
-            text_of(entry.get("title_ai"))
-        ):
-            rows.append((rel, "adopt title"))
+        adopted = adopt_catalog_state(rel, entry)
+        if adopted:
+            rows.append((rel, adopted))
             continue
         rows.append((rel, "have drafts"))
     return rows
@@ -134,21 +131,22 @@ def describe(
         if state == "adopt hash":
             entry = entry_map(folder.entries[rel], rel)
             entry[AI_CAPTION_SHA] = file_sha256(transcript_path)
-            took_title = take_ai_title(rel, entry)
+            took = take_ai_catalog(rel, entry)
             folder.entries[rel] = entry
             wrote += 1
             save_progress(folder)
             print(f"adopt  {rel}  {AI_CAPTION_SHA}")
-            if took_title:
-                print(f"      title  {entry['title']}")
+            print_taken_catalog(entry, took)
             continue
-        if state == "adopt title":
+        if state.startswith("adopt ") and state != "adopt hash":
             entry = entry_map(folder.entries[rel], rel)
-            if take_ai_title(rel, entry):
+            took = take_ai_catalog(rel, entry)
+            if took:
                 folder.entries[rel] = entry
                 wrote += 1
                 save_progress(folder)
-                print(f"adopt  {rel}  title  {entry['title']}")
+                print(f"adopt  {rel}  {state.removeprefix('adopt ')}")
+                print_taken_catalog(entry, took)
             continue
         if not state.startswith("draft "):
             print(f"skip  {rel}  {state}")
@@ -203,6 +201,11 @@ def title_unset(rel: str, entry: dict) -> bool:
     return bare_title(current) == Path(rel).stem
 
 
+def description_unset(entry: dict) -> bool:
+    """True when description is blank."""
+    return text_of(entry.get("description")) == ""
+
+
 def take_ai_title(rel: str, entry: dict) -> bool:
     """Copy title_ai into title when the catalog title is still unset.
 
@@ -216,6 +219,57 @@ def take_ai_title(rel: str, entry: dict) -> bool:
         return False
     entry["title"] = drafted
     return True
+
+
+def take_ai_description(entry: dict) -> bool:
+    """Copy description_ai into description when the catalog description is blank.
+
+    Returns True when description was written. A later draft leaves a real
+    description alone.
+    """
+    if not description_unset(entry):
+        return False
+    drafted = text_of(entry.get("description_ai"))
+    if not drafted or draft_broken(drafted):
+        return False
+    entry["description"] = drafted + "\n"
+    return True
+
+
+def take_ai_catalog(rel: str, entry: dict) -> list[str]:
+    """Fill blank catalog title and description from the stored AI draft."""
+    taken: list[str] = []
+    if take_ai_title(rel, entry):
+        taken.append("title")
+    if take_ai_description(entry):
+        taken.append("description")
+    return taken
+
+
+def adopt_catalog_state(rel: str, entry: dict) -> str:
+    """Plan line when a finished draft can fill a still-blank catalog field."""
+    need_title = (
+        title_unset(rel, entry)
+        and text_of(entry.get("title_ai"))
+        and not draft_broken(text_of(entry.get("title_ai")))
+    )
+    need_description = (
+        description_unset(entry)
+        and text_of(entry.get("description_ai"))
+        and not draft_broken(text_of(entry.get("description_ai")))
+    )
+    if need_title and need_description:
+        return "adopt title and description"
+    if need_title:
+        return "adopt title"
+    if need_description:
+        return "adopt description"
+    return ""
+
+
+def print_taken_catalog(entry: dict, taken: list[str]) -> None:
+    for field in taken:
+        print(f"      {field}  {text_of(entry.get(field))}")
 
 
 def drafts_complete(entry: dict) -> bool:
@@ -343,6 +397,7 @@ def assign_draft(
         return "title"
     entry["title_ai"] = clocked
     entry["description_ai"] = body
+    take_ai_description(entry)
     if take_ai_title(rel, entry):
         return "title"
     return "title_ai"
