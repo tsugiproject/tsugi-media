@@ -769,6 +769,8 @@ Menus and crispy forms come next.
         self.assertEqual(placed, "title")
         self.assertEqual(entry["title"], "PY 01 01 Why Program? (8:01)")
         self.assertEqual(entry["title_ai"], "PY 01 01 Why Program? (8:01)")
+        self.assertEqual(entry["description"], "First paragraph.\n")
+        self.assertEqual(entry["description_ai"], "First paragraph.\n")
         assign_draft(
             entry,
             "A later draft",
@@ -778,6 +780,8 @@ Menus and crispy forms come next.
         )
         self.assertEqual(entry["title"], "PY 01 01 Why Program? (8:01)")
         self.assertEqual(entry["title_ai"], "PY 01 01 A later draft (8:01)")
+        self.assertEqual(entry["description"], "First paragraph.\n")
+        self.assertEqual(entry["description_ai"], "Second paragraph.\n")
 
     def test_ai_title_prefix_numbers_folders_and_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -928,7 +932,7 @@ Menus and crispy forms come next.
             opened = open_folder(folder)
             self.assertEqual(
                 describe_plan(opened, only=[], force=False),
-                [("01-Intro-01.m4v", "adopt title")],
+                [("01-Intro-01.m4v", "adopt title and description")],
             )
             failures, wrote = describe(opened, only=[], force=False, model=None, timeout=1)
             self.assertEqual(failures, 0)
@@ -938,6 +942,44 @@ Menus and crispy forms come next.
                 opened.entries["01-Intro-01.m4v"]["title_ai"],
                 "PY 01 01 Why Program? (8:01)",
             )
+            self.assertEqual(opened.entries["01-Intro-01.m4v"]["description"], "Draft.\n")
+            self.assertEqual(
+                describe_plan(opened, only=[], force=False),
+                [("01-Intro-01.m4v", "have drafts")],
+            )
+
+    def test_describe_adopts_an_ai_description_when_description_is_blank(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "01-Intro-01.m4v").write_bytes(b"not a video")
+            captions = folder / "captions"
+            captions.mkdir()
+            (captions / "01-Intro-01.vtt").write_text(MINI_VTT, encoding="utf-8")
+            transcript = captions / "01-Intro-01.txt"
+            transcript.write_text("hello\n", encoding="utf-8")
+            digest = file_sha256(transcript)
+            (folder / "media.yaml").write_text(
+                "entries:\n"
+                "  01-Intro-01.m4v:\n"
+                "    title: PY 01 01 Why Program? (8:01)\n"
+                "    title_ai: PY 01 01 Why Program? (8:01)\n"
+                "    tags: python\n"
+                "    size: 11\n"
+                "    description_ai: |\n"
+                "      Draft.\n"
+                f"    ai_caption_sha256: {digest}\n",
+                encoding="utf-8",
+            )
+            opened = open_folder(folder)
+            self.assertEqual(
+                describe_plan(opened, only=[], force=False),
+                [("01-Intro-01.m4v", "adopt description")],
+            )
+            failures, wrote = describe(opened, only=[], force=False, model=None, timeout=1)
+            self.assertEqual(failures, 0)
+            self.assertEqual(wrote, 1)
+            self.assertEqual(opened.entries["01-Intro-01.m4v"]["title"], "PY 01 01 Why Program? (8:01)")
+            self.assertEqual(opened.entries["01-Intro-01.m4v"]["description"], "Draft.\n")
             self.assertEqual(
                 describe_plan(opened, only=[], force=False),
                 [("01-Intro-01.m4v", "have drafts")],
